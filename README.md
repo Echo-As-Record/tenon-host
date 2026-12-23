@@ -2,7 +2,7 @@
 
 Tenon 是面向单机应用的模块化运行框架。目标是让不同语言编写的程序通过统一的生命周期和轻量 RPC 协作。用户安装一个应用，开发者可以独立替换其中的模块。
 
-**当前阶段：M8 本地修订版，含 [D40–D44 部署补充依赖](docs/architecture/management.md#部署补充依赖)候选实现。** 可在 Linux 上安装本地目录包，按模块启停与授权，运行双向 RPC，升级、恢复和保留数据卸载。用 `tenon --root ./runtime status` 初始化空目录，操作示例见[本地管理](docs/architecture/management.md#m8-本地管理)。协议仍在验证，尚未完成 M9、M10。
+**当前阶段：M9，含 [D40–D44 部署补充依赖](docs/architecture/management.md#部署补充依赖)候选实现。** 可在 Linux 上安装本地目录包，按模块启停与授权，运行双向 RPC，升级、恢复和保留数据卸载。用 `tenon --root ./runtime status` 初始化空目录，操作示例见[本地管理](docs/architecture/management.md#m8-本地管理)。协议仍在验证，跨语言替换和故障隔离见[集成测试](tests/cross_language.rs)。M10 在外部应用仓库验收。
 
 ```bash
 cargo run --locked -- --version
