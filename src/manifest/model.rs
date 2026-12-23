@@ -59,8 +59,38 @@ pub struct ModuleManifest {
     pub command: CommandSpec,
     pub provides: BTreeMap<ServiceId, OfferedVersions>,
     pub requires: Vec<ServiceRequirement>,
+    /// 允许部署者补充明确的可选需求；本身不授予任何服务的使用许可。
+    pub allow_additional_requires: bool,
     /// 宿主只检查命名空间和表结构，不解释或执行其中的业务字段。
     pub extensions: BTreeMap<Namespace, toml::Table>,
+}
+
+impl ModuleManifest {
+    /// 从原始声明生成独立的部署副本。补充项没有必要性和提供者参数。
+    pub fn with_additional_requires(
+        &self,
+        extra: &[(ServiceId, ServiceVersion)],
+    ) -> Result<Self, ManifestError> {
+        if !extra.is_empty() && !self.allow_additional_requires {
+            return Err(ManifestError::AdditionalRequiresDenied(self.id.clone()));
+        }
+        let mut effective = self.clone();
+        let mut seen: BTreeSet<_> = self.requires.iter().map(|r| &r.service).collect();
+        for (service, version) in extra {
+            if !seen.insert(service) {
+                return Err(ManifestError::DuplicateRequirement {
+                    module: self.id.clone(),
+                    service: service.clone(),
+                });
+            }
+            effective.requires.push(ServiceRequirement {
+                service: service.clone(),
+                version: *version,
+                optional: true,
+            });
+        }
+        Ok(effective)
+    }
 }
 
 /// 已检查包内一致性的核心描述。包身份和模块列表仅允许只读访问。

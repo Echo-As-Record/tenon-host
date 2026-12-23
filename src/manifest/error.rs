@@ -8,6 +8,7 @@ pub enum ManifestError {
     NoModules,
     ForeignModule(ModuleId),
     DuplicateModule(ModuleId),
+    AdditionalRequiresDenied(ModuleId),
     DuplicateRequirement {
         module: ModuleId,
         service: ServiceId,
@@ -27,6 +28,7 @@ impl fmt::Display for ManifestError {
             Self::NoModules => f.write_str("软件包必须包含至少一个模块"),
             Self::ForeignModule(id) => write!(f, "模块 {id} 不属于当前软件包"),
             Self::DuplicateModule(id) => write!(f, "模块 {id} 重复声明"),
+            Self::AdditionalRequiresDenied(id) => write!(f, "模块 {id} 不允许部署补充依赖"),
             Self::DuplicateRequirement { module, service } => {
                 write!(f, "模块 {module} 重复声明对 {service} 的依赖")
             }

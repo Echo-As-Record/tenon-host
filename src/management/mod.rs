@@ -1,0 +1,307 @@
+//! 仅供系统 CLI 使用。管理记录不进入模块协议。
+mod console;
+mod requirements;
+mod storage;
+use crate::{
+    deployment::{Root, invalid},
+    discovery::{Catalog, Entry, Grants, blocked},
+    host::Host,
+    identity::{ModuleId, PackageId},
+    manifest::{ModuleManifest, PackageManifest},
+    version::SoftwareVersion,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    enabled: bool,
+    provide: BTreeSet<String>,
+    consume: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additional_requires: Vec<requirements::Additional>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Installed {
+    version: String,
+    token: String,
+    modules: BTreeMap<String, Policy>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Upgrade {
+    package: String,
+    previous: Installed,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateFile {
+    format: u8,
+    active: BTreeMap<String, Installed>,
+    pending: Option<Upgrade>,
+    garbage: Vec<(String, Installed)>,
+}
+type Paths = BTreeMap<ModuleId, PathBuf>;
+
+fn declarations(m: &ModuleManifest) -> Grants {
+    Grants {
+        provide: m.provides.keys().cloned().collect(),
+        consume: m.requires.iter().map(|r| r.service.clone()).collect(),
+    }
+}
+impl Policy {
+    fn grants(&self, m: &ModuleManifest) -> io::Result<Grants> {
+        let mut allowed = declarations(m);
+        allowed
+            .provide
+            .retain(|s| self.provide.contains(s.as_str()));
+        allowed
+            .consume
+            .retain(|s| self.consume.contains(s.as_str()));
+        if self.provide.len() != allowed.provide.len()
+            || self.consume.len() != allowed.consume.len()
+        {
+            return Err(invalid("undeclared access"));
+        }
+        Ok(allowed)
+    }
+}
+impl StateFile {
+    fn deployment(&self, root: &Path) -> io::Result<(Catalog, Paths)> {
+        let mut catalog = Catalog::new();
+        let mut paths = Paths::new();
+        for (id, pkg) in &self.active {
+            let dir = storage::location(root, id, pkg)?;
+            crate::deployment::owned(&dir, true)?;
+            let manifest = storage::manifest(&dir)?;
+            if manifest.id().as_str() != id
+                || manifest.version.to_string() != pkg.version
+                || manifest.modules().len() != pkg.modules.len()
+            {
+                return Err(invalid("installed identity mismatch"));
+            }
+            for m in manifest.modules() {
+                let p = pkg
+                    .modules
+                    .get(m.id.as_str())
+                    .ok_or(invalid("missing policy"))?;
+                let module = p.effective(m)?;
+                paths.insert(m.id.clone(), dir.clone());
+                catalog.insert(
+                    m.id.clone(),
+                    Entry {
+                        grants: p.grants(&module)?,
+                        module,
+                        enabled: p.enabled,
+                    },
+                );
+            }
+        }
+        Ok((catalog, paths))
+    }
+    fn change(&mut self, words: &[&str]) -> io::Result<ModuleId> {
+        let name = *words.get(1).ok_or(invalid("missing module"))?;
+        let id = name
+            .parse::<ModuleId>()
+            .map_err(|_| invalid("invalid module"))?;
+        let p = self
+            .active
+            .values_mut()
+            .find_map(|pkg| pkg.modules.get_mut(name))
+            .ok_or(invalid("unknown module"))?;
+        match words {
+            ["enable", _] => p.enabled = true,
+            ["disable", _] | ["disable", _, "--cascade"] => p.enabled = false,
+            [op @ ("grant" | "revoke"), _, kind, service] => {
+                let set = match *kind {
+                    "provide" => &mut p.provide,
+                    "consume" => &mut p.consume,
+                    _ => return Err(invalid("expected provide or consume")),
+                };
+                if *op == "grant" {
+                    set.insert(service.to_string());
+                } else {
+                    set.remove(*service);
+                }
+            }
+            _ => return Err(invalid("invalid management command")),
+        }
+        Ok(id)
+    }
+}
+
+fn describe(pkg: &PackageManifest) {
+    println!("{} {}", pkg.id(), pkg.version);
+    for m in pkg.modules() {
+        println!(
+            "{} provide={:?} consume={:?} allow_additional_requires={}",
+            m.id, m.provides, m.requires, m.allow_additional_requires
+        );
+    }
+}
+fn protect(old: &Catalog, new: &Catalog) -> io::Result<()> {
+    let before = blocked(old);
+    if blocked(new).keys().any(|id| !before.contains_key(id)) {
+        return Err(invalid("would break required service"));
+    }
+    Ok(())
+}
+
+/// 管理员通过 inspect 审查声明。安装不授予任何能力。
+pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
+    let base = root.path();
+    let mut state = storage::load(base)?;
+    storage::collect(base, &mut state)?;
+    let (old, paths) = state.deployment(base)?;
+    if let Some(up) = &state.pending {
+        let current = state
+            .active
+            .get(&up.package)
+            .ok_or(invalid("missing upgrade target"))?;
+        if current.token == up.previous.token {
+            return Err(invalid("invalid upgrade journal"));
+        }
+        storage::location(base, &up.package, &up.previous)?;
+        if !matches!(args, ["status"] | ["recover"] | ["run"]) {
+            return Err(invalid("pending verification: recover first"));
+        }
+    }
+    match args {
+        ["set-requires", name, source] => {
+            state.set_requires(&root, name, Path::new(source))?;
+        }
+        ["inspect", source] => {
+            let dir = Path::new(source).canonicalize()?;
+            describe(&storage::manifest(&dir)?);
+        }
+        ["install", source, "--approve"] | ["upgrade", source, "--approve", "--compatible"] => {
+            let upgrade = args[0] == "upgrade";
+            let (pkg, token, guard) = storage::stage(base, Path::new(source))?;
+            describe(&pkg);
+            let id = pkg.id().to_string();
+            let prior = state.active.get(&id);
+            if upgrade != prior.is_some() {
+                return Err(invalid(
+                    "install requires absent package, upgrade requires installed package",
+                ));
+            }
+            let mut modules = BTreeMap::new();
+            for m in pkg.modules() {
+                let mut policy = Policy::default();
+                if let Some(previous) = prior.and_then(|p| p.modules.get(m.id.as_str())) {
+                    let original = &old[&m.id].module;
+                    policy = previous.clone();
+                    policy.provide.retain(|s| {
+                        original
+                            .provides
+                            .iter()
+                            .any(|(k, v)| k.as_str() == s && m.provides.get(k) == Some(v))
+                    });
+                    // 补充项若与新版声明冲突或模块取消许可，要求先显式清理，拒绝隐式转成包内授权。
+                    let effective = policy.effective(m)?;
+                    policy.retain_consume(original, &effective);
+                }
+                modules.insert(m.id.to_string(), policy);
+            }
+            if let Some(previous) = prior {
+                if pkg.version.cmp_precedence(
+                    &previous
+                        .version
+                        .parse()
+                        .map_err(|_| invalid("invalid old version"))?,
+                ) != std::cmp::Ordering::Greater
+                {
+                    return Err(invalid("expected newer package"));
+                }
+                if previous
+                    .modules
+                    .iter()
+                    .any(|(m, p)| p.enabled && !modules.contains_key(m))
+                {
+                    return Err(invalid("disable removed modules first"));
+                }
+                state.pending = Some(Upgrade {
+                    package: id.clone(),
+                    previous: previous.clone(),
+                });
+            }
+            state.active.insert(
+                id.clone(),
+                Installed {
+                    version: pkg.version.to_string(),
+                    token,
+                    modules,
+                },
+            );
+            let (new, locations) = state.deployment(base)?;
+            protect(&old, &new)?;
+            let waiting = blocked(&new);
+            for m in pkg.modules() {
+                if waiting.contains_key(&m.id) {
+                    return Err(invalid("resolve pending dependencies before upgrading"));
+                }
+                if !old.contains_key(&m.id) {
+                    root.initialize_data(m)?;
+                }
+                requirements::preflight(&root, &new[&m.id].module, &locations[&m.id])?;
+            }
+            // rename 已成功而 fsync 失败时也不能移除可能已经生效的程序。
+            guard.keep();
+            storage::save(base, &state)?;
+            if upgrade {
+                return console::run(root, state, new, locations, true).await;
+            }
+        }
+        ["uninstall", id] | ["uninstall", id, "--cascade"] => {
+            let removed = state.active.remove(*id).ok_or(invalid("unknown package"))?;
+            if args.len() == 2 {
+                protect(&old, &state.deployment(base)?.0)?;
+            }
+            state.garbage.push((id.to_string(), removed));
+            storage::save(base, &state)?;
+            storage::collect(base, &mut state)?;
+        }
+        ["run"] | ["recover"] => {
+            if args[0] == "recover" && state.pending.is_none() {
+                return Ok(());
+            }
+            return console::run(root, state, old, paths, args[0] == "recover").await;
+        }
+        ["status"] => {
+            for (id, p) in &state.active {
+                println!("{id} {}", p.version);
+            }
+            if let Some(u) = &state.pending {
+                println!("verifying {} from {}", u.package, u.previous.version);
+            }
+            for (id, e) in &old {
+                println!(
+                    "{id} enabled={} {:?} allow_additional_requires={}",
+                    e.enabled, e.grants, e.module.allow_additional_requires
+                );
+                state.show_requirements(id, &e.module);
+            }
+            for (id, needs) in blocked(&old) {
+                println!("{id} waiting {needs:?}");
+            }
+        }
+        _ => {
+            let id = state.change(args)?;
+            let (new, locations) = state.deployment(base)?;
+            if args[0] == "disable" && args.len() == 2 {
+                protect(&old, &new)?;
+            }
+            if args[0] == "enable" {
+                requirements::preflight(&root, &new[&id].module, &locations[&id])?;
+            }
+            storage::save(base, &state)?;
+        }
+    }
+    Ok(())
+}

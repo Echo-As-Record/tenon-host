@@ -25,7 +25,7 @@ fn invalid_arguments_report_usage_only_on_stderr() {
         assert!(output.stdout.is_empty(), "{args:?}");
         assert_eq!(
             String::from_utf8(output.stderr).unwrap(),
-            "only `tenon --version` is available; the runtime is not implemented.\n",
+            "usage: tenon --version | tenon --root DIR COMMAND\n",
             "{args:?}"
         );
     }

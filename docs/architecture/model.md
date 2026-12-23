@@ -57,13 +57,14 @@ Service 与 Tenon Protocol 的 `MAJOR.MINOR` 共用语法，不共用兼容规�
 |---|---|---|
 | 顶层 | `manifest_version`、`package` 表、非空 `modules` 表数组 | 无 |
 | `package` | `namespace`、`id`、`version` | `name`、`description` |
-| 每个模块 | `id`、`version`、`protocol`、`command` | `name`、`description`、`provides`、`requires`、`extensions` |
+| 每个模块 | `id`、`version`、`protocol`、`command` | `name`、`description`、`provides`、`requires`、`allow_additional_requires`、`extensions` |
 | 每项 `requires` | `service`、`version` | `optional`，布尔值，默认 `false` |
 
 - `manifest_version` 是独立的正整数格式代际，第一版只接受整数 `1`，不从其他版本推断。身份、软件版本、协议版本、服务版本及展示字段都用字符串。
 - 包和模块的 `id` 都是单段局部名；依次与命名空间、包身份拼成[完整身份](#名称与身份)。同包内模块身份不得重复。展示信息不参与判断。
 - `command` 是非空字符串数组。第一项是相对包根目录的显式文件路径（如 `./worker` 或 `bin/worker`），不能是裸命令名、绝对路径、以 `/` 或 `/.` 结尾的目录形式，也不能含 `..` 路径段。各项不得含 NUL。其余参数原样传递，不经 Shell 拆词或展开。默认工作目录为包根目录，不搜索 `PATH`。字面校验不能证明文件存在、可执行或链接目标在包内，实际入口仍须在[安装与启动](management.md#安装升级与恢复)时核验。
 - `provides` 是从完整服务 ID 到非空版本数组的表。`requires` 是依赖表数组，每个模块对同一服务至多声明一次，不因主版本或可选性不同而放宽。两者省略均为空；包外提供者缺席不影响描述本身的合法性。
+- `allow_additional_requires` 为布尔值，缺省 `false`。只有显式 `true` 的模块可以接受[部署补充依赖](management.md#部署补充依赖)。补充项不改写包描述、不指定提供者、不增加任何必要依赖或授权。模块仍需以自己的业务规则检查可接受的服务和方法。
 - `modules.extensions` 的直接子键必须是合法的单段命名空间，值必须是表。表内允许应用自定义嵌套数据；宿主保留内容，不解释业务语义，也不据此启用模块或授予权限。省略时无扩展。
 
 ### 静态读取与协议预检

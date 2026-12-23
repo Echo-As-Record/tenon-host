@@ -15,3 +15,16 @@ path = "src/main.rs"
 [dependencies]
 semver = "1"
 toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[dependencies.tokio]
+version = "1"
+features = ["rt", "macros", "io-util", "process", "sync", "time", "signal"]
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]

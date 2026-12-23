@@ -58,3 +58,103 @@ root/
 同一台机器可以使用多个不同根目录。各自管理安装、配置、授权、运行和数据，默认无跨宿主发现。不增加持久化的 Tenon Instance UUID、实例注册中心或多实例控制器。应用可以有自己的持久身份；单次模块实例 ID 仍必需。端口、硬件和外部存储隔离另行安排。
 
 Application 主要是发行与装配概念，没有内核特权主模块。发行方可以用初始化清单指定确定的包版本、初始启用意图、配置和待批准权限，不引入版本求解器。升级不覆写用户选择。业务网关、调度器、设置入口均可由普通模块实现。内核运行、单模块 Ready 和应用整体正常或降级是不同事实；必要业务未就绪时，由应用拒绝相关请求，而非要求全部无关模块退出。
+
+## Linux 实现边界
+
+M3 对运行目录本身加独占锁。使用稳定、可信的本地路径，目录及部署文件要求有效用户所有且组和其他用户不可写，配置拒绝链接，单文件最多 1 MiB。tenon.toml 暂只接受空表。模块配置缺省为空对象，仅接受字符串、布尔值、安全整数、有限浮点、数组与表，拒绝日期及非有限数。程序环境清空，暂不发放秘密。正常释放启动上下文时回收实例目录，异常断电可能留下旧目录，后续不复用。
+
+## M8 本地管理
+
+在 Linux 本地文件系统中使用受信任的运行目录，目录上级也应由管理员控制。以下命令使用示例包和路径，假定包内的两个可执行文件已实现协议 1.0。先审查来源、入口、系统要求和服务声明。inspect 只读描述和入口，安装时对暂存副本重新校验。审批期间不得替换源目录。
+
+```bash
+tenon --root ./runtime inspect ./calculator
+tenon --root ./runtime install ./calculator --approve
+tenon --root ./runtime grant demo.calculator.main provide demo.arithmetic
+tenon --root ./runtime grant demo.calculator.consumer consume demo.arithmetic
+tenon --root ./runtime enable demo.calculator.main
+tenon --root ./runtime enable demo.calculator.consumer
+tenon --root ./runtime status
+tenon --root ./runtime run
+```
+
+- 安装只接受本地目录，拒绝符号链接、硬链接、特权文件和特殊文件。--approve 表示管理员已审查程序。安装后默认停用且无授权，grant 只接受已声明的服务。revoke 采用同样参数。新增或改变声明不继承旧许可。
+- run 持有独占锁。启动它的管理者独占标准输入，可逐行输入 status、enable、disable、grant、revoke 和 stop。模块使用新建管道，执行前关闭额外 FD。不要将模块输出或不可信流接入管理标准输入。没有监听端口或共享管理套接字。标准输入关闭后可用 SIGINT 或 SIGTERM 退出。该边界依赖受信任的本机进程和受保护的操作系统会话。
+- 默认拒绝破坏必要依赖的停用。disable MODULE --cascade 允许连带停止，保留依赖者的启用意图。安装、升级、卸载需要先停止宿主，已运行的宿主会持锁拒绝第二个管理进程。
+
+### 部署补充依赖
+
+**D40–D44 开发候选，见 [#10](https://github.com/Echo-As-Record/tenon-host/issues/10)。** 通用网关可能在发布后才知道需要调用的新服务。由作者声明是否接受补充，管理员给出确切服务及版本，运行中的模块只看到有效依赖快照。宿主不理解任何业务路由或用户账号。
+
+例如以下软件包只声明可以补充，并未指定今后的服务名称：
+
+```toml
+manifest_version = 1
+
+[package]
+namespace = "demo"
+id = "gateway"
+version = "1.0.0"
+
+[[modules]]
+id = "main"
+version = "1.0.0"
+protocol = "1.0"
+command = ["./worker"]
+allow_additional_requires = true
+```
+
+部署者另备一个受信 TOML 文件，例如 `gateway-requires.toml`。以下是文件的全部内容，不属于包内 `package.toml` 或模块业务配置：
+
+```toml
+[[additional_requires]]
+service = "demo.notes"
+version = "1.1"
+```
+
+假设消费者 `demo.gateway.main` 和提供者 `demo.notes.main` 已安装。宿主停止、没有待验证升级时，依次执行：
+
+```sh
+tenon --root ./runtime set-requires demo.gateway.main ./gateway-requires.toml
+tenon --root ./runtime status
+tenon --root ./runtime grant demo.gateway.main consume demo.notes
+tenon --root ./runtime grant demo.notes.main provide demo.notes
+tenon --root ./runtime enable demo.gateway.main
+tenon --root ./runtime enable demo.notes.main
+tenon --root ./runtime run
+```
+
+- `set-requires MODULE FILE` 对一个模块**整份替换**补充列表。输入是当前用户拥有、组及其他用户不可写的单链接普通文件，最多 1 MiB。顶层只接受 `additional_requires`，每项严格限 `service`、`version` 两个字符串。无需且不能填写 `optional`、`provider`、授权或通配符。空文件拒绝；清空须明确写 `additional_requires = []`。
+- 依赖始终 Optional；与固有项同名、列表中重复、版本非法或没有选择接受补充时拒绝。清空不要求许可。补充项合入的初始化帧即使只含空快照也不能超限；真实绑定仍会在启动和更新时按完整帧复查。校验失败保留原部署状态，持久化故障按[恢复边界](#运行目录与失败恢复的操作边界)处理。
+- `inspect` 展示包的原始声明及是否允许补充。离线 `status` 按依赖标出 `source=manifest` 或 `source=deployment`、版本、可选性及消费许可。`granted=true` 不保证提供者已就绪。宿主保存的是已核验的列表，而非输入路径；修改或删除输入文件都不会改变已保存的状态。运行控制台不支持 `set-requires`，变更声明须停宿主，在线紧急收权使用 `revoke MODULE consume SERVICE`。
+- 导入不授予权限。移除或变更某服务的版本（包括只改次版本）会取消该项原消费许可；重新添加也必须重新批准。其他服务、其他消费者不受影响。完全相同的需求在普通升级时可保留原授予。新版取消接受补充或与已有补充项重名时拒绝切换，先在旧版移除冲突项，再升级和重新授权。卸载重装不继承旧补充或许可。
+- 当前沿用清单及管理格式 1、协议 1.0。无新增字段的旧包和旧状态可读取；旧宿主严格拒绝含新字段的清单或状态，不得直接降级。部署前备份包、状态和持久目录；需要旧版本时在隔离环境核实整套兼容备份，不能手改授权文件。Rust 直接构造 `ModuleManifest` 的使用方须显式填写新布尔字段，原有模块协议不增加 RPC 方法。
+
+### 升级与恢复命令
+
+```bash
+tenon --root ./runtime inspect ./calculator-v2
+tenon --root ./runtime upgrade ./calculator-v2 --approve --compatible
+tenon --root ./runtime status
+tenon --root ./runtime recover
+tenon --root ./runtime uninstall demo.calculator
+```
+
+--compatible 由管理员确认新程序能够读取现有存储。升级只接受同身份、更高 SemVer 优先级的包，必须先停用将被移除的模块。权限变化会导致必要依赖无法满足时，先停用相关消费者，升级后重新审查、授权并启用。卸载也支持显式 --cascade。卸载不清除配置、缓存、数据或外部数据库。
+
+管理记录 state/deployment.json 使用格式 1。版本目录带随机后缀以隔离中断残留。先同步程序文件、目录和父目录，再写临时记录、同步文件、原子重命名、同步状态目录。每次切换只读取一份记录。
+
+| 持久化状态 | 处理 |
+|---|---|
+| 切换前 | 仍然使用旧版本。意外断电可能残留未引用的暂存文件，不能据此启用程序 |
+| pending | 新版本已生效，记录保留旧版本和原启用及授权状态。upgrade 启动原先启用的目标及其依赖候选，等待目标 Ready，验证后停止。中断后使用 recover 重做验证，或 run 验证后继续工作 |
+| garbage | 验证已完成或已卸载。只清理记录列出的旧程序，清理中断下次继续 |
+
+无法验证时保留 pending 并报错。检查模块部署配置、运行环境和业务存储后再恢复。程序本身不可恢复时需要管理员使用经验证的备份处置，不提供自动降级或数据回滚。进程终止测试覆盖切换后的中断，未模拟磁盘控制器掉电。
+
+### 运行目录与失败恢复的操作边界
+
+- 首次安装或升级新增模块时，由安装方显式调用 `Root::initialize_data`。`Root::prepare` 只打开现有持久目录，缓存和实例临时目录可重建。部署记录存在时，根下 `data` 缺失会拒绝打开；已有模块目录缺失拒绝启动、启用或按旧身份升级，不创建空替身。正常卸载重装可复用保留目录。空挂载点仍存在、整个根目录被替换或数据内容不匹配不能仅凭目录类型识别，必须由部署方核对挂载及备份，业务模块核对自身存储身份。
+- 在线命令先验证依赖影响，再持久化候选，最后更新运行态。语义错误不提交；保存、同步或提交后发布失败则退出管理循环并停止实例，不继续按不确定的授权提供服务。尤其 rename 后同步失败不保证回到旧版本；先保全现场，核对磁盘状态、`status` 和预期授权，再决定是否重试。不要从临时文件名猜测哪份应生效。
+- 每个实例仍受自身启动时限约束。验证目标或可见依赖候选**首次** Ready 才为下一层续一个启动窗口，同一模块重启、无关模块就绪不续期；所有目标须同时 Ready。验证期间的终止信号也进入有序停机。验证未通过时，`pending` 不视为成功。先停宿主并确认旧进程已停止写入，检查状态、启动入口、配置、外部依赖和业务存储，在修复环境后用 `recover` 重验。程序不可修复时先保存故障现场，在隔离位置恢复已验证兼容的成套备份（程序、管理状态、配置、模块数据和外部存储），核对故障后新增写入再切换；不要手改日志、只换旧程序或清空目录。
+- 宿主异常退出会释放根目录锁，**不证明子进程已经退出**。必须由外部监管器确保整个旧进程集合退出后才可启动下一宿主、升级或执行恢复；例如由服务管理器按完整控制组终止并确认无残留。没有这项保证时禁止自动重启。中断回归用例故意让旧模块在 EOF 后延迟释放写入，测试驱动等到释放后才恢复；这不等于已实现跨宿主的业务写入栅栏。

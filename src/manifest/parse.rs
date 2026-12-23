@@ -135,6 +135,16 @@ fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifes
         let offered = OfferedVersions::new(versions).map_err(|e| field(&at, e.to_string()))?;
         provides.insert(service, offered);
     }
+    let allow_additional_requires = match data.remove("allow_additional_requires") {
+        None => false,
+        Some(Value::Boolean(value)) => value,
+        _ => {
+            return Err(field(
+                &format!("{path}.allow_additional_requires"),
+                "应为布尔值",
+            ));
+        }
+    };
     let mut requires = Vec::new();
     if let Some(value) = data.remove("requires") {
         let Value::Array(items) = value else {
@@ -162,6 +172,7 @@ fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifes
         command,
         provides,
         requires,
+        allow_additional_requires,
         extensions,
     })
 }

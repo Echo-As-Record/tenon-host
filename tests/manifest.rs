@@ -17,6 +17,7 @@ fn module(id: &str) -> ModuleManifest {
         command: command(&["./bin/calculator"]).unwrap(),
         provides: Default::default(),
         requires: vec![],
+        allow_additional_requires: false,
         extensions: Default::default(),
     }
 }
