@@ -1,0 +1,15 @@
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "tenon-module-sdk"
+version = "0.1.0.dev0"
+description = "Linux asyncio module peer for Tenon Protocol 1.0"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+
+[tool.uv.build-backend]
+module-name = "tenon_sdk"
+module-root = ""

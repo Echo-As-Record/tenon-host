@@ -19,6 +19,17 @@ jobs:
           persist-credentials: false
       - name: Toolchain from rust-toolchain.toml
         run: rustup show active-toolchain && rustc -Vv
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: '0.13.6'
+      - name: Python module SDK (stdlib, wheel and isolated import)
+        run: |
+          cmp LICENSE sdk/python/LICENSE
+          uv run --no-project --python 3.11 python -B -W error -m unittest discover -s sdk/python -v
+          uv build --out-dir "$RUNNER_TEMP/dist" sdk/python
+          uv venv --python 3.11 "$RUNNER_TEMP/sdk-venv"
+          uv pip install --no-index --python "$RUNNER_TEMP/sdk-venv/bin/python" "$RUNNER_TEMP"/dist/*.whl
+          "$RUNNER_TEMP/sdk-venv/bin/python" -I -c 'from tenon_sdk import Session, RpcError, ServiceError'
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
