@@ -30,4 +30,5 @@ Tenon 不定义业务账户、数据模型或者用户权限。第一版只承�
 | [Tenon Protocol 1.0 草案](docs/protocol/README.md) | 宿主与模块之间的八种协议方法及完整调用示例 |
 | [设计决策索引](docs/decisions/README.md) | D01–D39 的取舍及 D40–D44 候选补充 |
 | [开发路线](docs/roadmap.md) | 实现范围、里程碑与验收条件 |
+| [Python 模块 SDK](sdk/python/README.md) | Linux / asyncio 的协议 1.0 模块端候选实现，非宿主，也不预设业务权限 |
 | [开发指南](CONTRIBUTING.md) | 构建、测试、贡献与评审流程 |

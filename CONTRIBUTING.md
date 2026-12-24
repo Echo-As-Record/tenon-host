@@ -17,6 +17,10 @@ cargo build --locked --release
 
 首次运行可能需要下载工具链。若将 rustup 和 Cargo 放在专用目录，先为当前 shell 设置 `RUSTUP_HOME`、`CARGO_HOME`，并确保 rustup 代理在 PATH 中。使用 `--locked` 保证提交的锁文件与清单一致。
 
+## Python 模块端
+
+[Python SDK](sdk/python/README.md) 只在模块进程中使用，不是 Rust 宿主的运行依赖。`cargo test --locked` 的[宿主互操作用例](tests/python_sdk.rs)使用 `/usr/bin/python3`（3.11+）。另运行 `python3 -B -W error -m unittest discover -s sdk/python -v`，并按 SDK 说明检查源码包和 wheel。CI 使用 uv 0.13.6；仅构建 Python 发行物需要 `uv_build`，用于从项目元数据构建标准 sdist 和 wheel，避免自行实现打包和许可证元数据。SDK 运行只用标准库。变更根许可证时同步 SDK 副本并复核交付。
+
 ## 变更流程
 
 1. `main` 为默认分支；从最新 `dev` 创建阶段分支，向 `dev` 提交 Draft PR。仅经过人工评审再合并。初始化分支不等于产品发布。
