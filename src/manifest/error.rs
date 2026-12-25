@@ -49,6 +49,9 @@ pub enum LoadError {
     Io(std::io::Error),
     NotRegularFile,
     TooLarge,
+    RemovedExtensions {
+        module: usize,
+    },
     /// 首个无效 UTF-8 序列的字节偏移，从 0 开始。
     InvalidUtf8 {
         offset: usize,
@@ -72,6 +75,10 @@ impl fmt::Display for LoadError {
         match self {
             Self::Io(err) => write!(f, "读取 package.toml 失败：{err}"),
             Self::NotRegularFile => f.write_str("package.toml 必须是普通文件"),
+            Self::RemovedExtensions { module } => write!(
+                f,
+                "modules[{module}].extensions：新交付不再接受扩展表，请使用服务契约"
+            ),
             Self::TooLarge => write!(f, "软件包描述超过 {} 字节", super::MAX_MANIFEST_BYTES),
             Self::InvalidUtf8 { offset } => write!(f, "无效的 UTF-8，字节偏移 {offset}"),
             Self::Syntax {

@@ -12,9 +12,7 @@ fn directory_and_text_have_the_same_static_result() {
     let worker = &pkg.modules()[0];
     assert_eq!(worker.id.as_str(), "demo.minimal.worker");
     assert_eq!(worker.command.program(), "./worker");
-    assert!(
-        worker.provides.is_empty() && worker.requires.is_empty() && worker.extensions.is_empty()
-    );
+    assert!(worker.provides.is_empty() && worker.requires.is_empty());
     assert!(matches!(
         PackageManifest::read_from(root.join("absent")),
         Err(LoadError::Io(_))
@@ -41,8 +39,7 @@ fn documented_calculator_parses_and_matches() {
         provider.provides[&required.service].matching(&required.version),
         Some("1.2".parse().unwrap())
     );
-    let panel = &consumer.extensions[&"demo".parse().unwrap()]["panel"];
-    assert_eq!(panel["label"].as_str(), Some("计算器"));
+    assert_eq!(consumer.name.as_deref(), Some("计算器"));
 }
 
 #[test]
@@ -81,6 +78,7 @@ fn rejects_unknown_fields_at_every_core_level() {
             "package.extra",
         ),
         (format!("{MINIMAL}prog = 'x'"), "modules[0].prog"),
+        (format!("{MINIMAL}role = 'processor'"), "modules[0].role"),
         (
             format!("{MINIMAL}[[modules.requires]]\nservice='a.b'\nversion='1.0'\noptionl=true"),
             "modules[0].requires[0].optionl",
@@ -113,25 +111,27 @@ fn module_version_is_required_and_local_ids_cannot_override_ownership() {
 }
 
 #[test]
-fn checks_namespace_and_preserves_nested_values_without_interpreting_them() {
-    let text = format!(
-        "{MINIMAL}[modules.extensions.other]\nprotocol='opaque'\nitems=[{{ enabled=true, weight=1.5 }}]\n"
-    );
-    let pkg: PackageManifest = text.parse().unwrap();
-    let ext = &pkg.modules()[0].extensions[&"other".parse().unwrap()];
-    assert_eq!(ext["items"][0]["weight"].as_float(), Some(1.5));
-    assert_eq!(ext["protocol"].as_str(), Some("opaque"));
+fn rejects_business_fields_instead_of_silently_discarding_them() {
+    let tmp = tempfile::tempdir().unwrap();
     for suffix in [
-        "extensions = []",
-        "extensions.demo = 1",
+        "extensions = {}",
+        "extensions.demo = { role = 'example' }",
+        "[modules.extensions.other]\nitems=[{ enabled=true, weight=1.5 }]",
         "[modules.extensions.Bad]",
         "[modules.extensions.'a.b']",
+        "[modules.extensions.ear]\nrole='DO_NOT_ECHO'",
     ] {
-        assert!(
-            format!("{MINIMAL}{suffix}")
-                .parse::<PackageManifest>()
-                .is_err()
-        );
+        let input = format!("{MINIMAL}{suffix}");
+        std::fs::write(tmp.path().join("package.toml"), &input).unwrap();
+        for result in [
+            input.parse::<PackageManifest>(),
+            PackageManifest::read_from(tmp.path()),
+        ] {
+            let error = result.unwrap_err();
+            assert!(matches!(error, LoadError::RemovedExtensions { module: 0 }));
+            assert!(error.to_string().contains("modules[0].extensions"));
+            assert!(!format!("{error} {error:?}").contains("DO_NOT_ECHO"));
+        }
     }
 }
 

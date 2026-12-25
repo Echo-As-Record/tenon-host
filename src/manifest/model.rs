@@ -1,6 +1,6 @@
 use super::ManifestError;
 use crate::{
-    identity::{ModuleId, Namespace, PackageId, ServiceId},
+    identity::{ModuleId, PackageId, ServiceId},
     version::{OfferedVersions, ProtocolVersion, ServiceVersion, SoftwareVersion},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,8 +61,6 @@ pub struct ModuleManifest {
     pub requires: Vec<ServiceRequirement>,
     /// 允许部署者补充明确的可选需求；本身不授予任何服务的使用许可。
     pub allow_additional_requires: bool,
-    /// 宿主只检查命名空间和表结构，不解释或执行其中的业务字段。
-    pub extensions: BTreeMap<Namespace, toml::Table>,
 }
 
 impl ModuleManifest {

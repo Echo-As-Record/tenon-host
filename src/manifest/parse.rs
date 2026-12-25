@@ -15,32 +15,46 @@ pub const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 impl PackageManifest {
     /// 只读包根目录的 package.toml；不查找、加载或启动其中声明的程序。
     pub fn read_from(root: impl AsRef<Path>) -> Result<Self, LoadError> {
-        let path = root.as_ref().join("package.toml");
-        if !fs::symlink_metadata(&path)
-            .map_err(LoadError::Io)?
-            .is_file()
-        {
-            return Err(LoadError::NotRegularFile);
-        }
-        let file = fs::File::open(path).map_err(LoadError::Io)?;
-        let mut bytes = Vec::new();
-        file.take(MAX_MANIFEST_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(LoadError::Io)?;
-        if bytes.len() > MAX_MANIFEST_BYTES {
-            return Err(LoadError::TooLarge);
-        }
-        let text = std::str::from_utf8(&bytes).map_err(|e| LoadError::InvalidUtf8 {
-            offset: e.valid_up_to(),
-        })?;
-        text.parse()
+        read_text(root.as_ref())?.parse()
     }
+
+    /// 仅供宿主重建已记录的部署。不得用于检查、暂存或接收新的交付物。
+    pub(crate) fn read_installed(root: &Path) -> Result<(Self, bool), LoadError> {
+        Self::parse_text(&read_text(root)?, true)
+    }
+}
+
+fn read_text(root: &Path) -> Result<String, LoadError> {
+    let path = root.join("package.toml");
+    if !fs::symlink_metadata(&path)
+        .map_err(LoadError::Io)?
+        .is_file()
+    {
+        return Err(LoadError::NotRegularFile);
+    }
+    let file = fs::File::open(path).map_err(LoadError::Io)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(LoadError::Io)?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(LoadError::TooLarge);
+    }
+    String::from_utf8(bytes).map_err(|e| LoadError::InvalidUtf8 {
+        offset: e.utf8_error().valid_up_to(),
+    })
 }
 
 impl FromStr for PackageManifest {
     type Err = LoadError;
 
     fn from_str(text: &str) -> Result<Self, LoadError> {
+        Self::parse_text(text, false).map(|(manifest, _)| manifest)
+    }
+}
+
+impl PackageManifest {
+    fn parse_text(text: &str, installed: bool) -> Result<(Self, bool), LoadError> {
         if text.len() > MAX_MANIFEST_BYTES {
             return Err(LoadError::TooLarge);
         }
@@ -87,17 +101,41 @@ impl FromStr for PackageManifest {
         let description = display_text(&mut package, "package", "description")?;
         finish(package, "package.")?;
 
+        let mut legacy = false;
         let modules = modules
             .into_iter()
             .enumerate()
-            .map(|(i, value)| module(&id, value, &format!("modules[{i}]")))
+            .map(|(i, mut value)| {
+                let path = format!("modules[{i}]");
+                if let Some(table) = value.as_table_mut()
+                    && table.contains_key("extensions")
+                {
+                    if !installed {
+                        return Err(LoadError::RemovedExtensions { module: i });
+                    }
+                    discard_legacy_extensions(table, &path)?;
+                    legacy = true;
+                }
+                module(&id, value, &path)
+            })
             .collect::<Result<_, _>>()?;
         let mut manifest =
             Self::new(format, id, version, modules).map_err(|e| invalid("modules", e))?;
         manifest.name = name;
         manifest.description = description;
-        Ok(manifest)
+        Ok((manifest, legacy))
     }
+}
+
+// 沿用原格式的名称和表校验。只丢弃内存中的旧字段，不重写程序或放宽其他字段。
+fn discard_legacy_extensions(data: &mut Table, path: &str) -> Result<(), LoadError> {
+    for (key, value) in optional_table(data, path, "extensions")? {
+        let ns: Namespace = parse(&key, &format!("{path}.extensions"))?;
+        if !value.is_table() {
+            return Err(field(&format!("{path}.extensions.{ns}"), "扩展必须是表"));
+        }
+    }
+    Ok(())
 }
 
 fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifest, LoadError> {
@@ -154,14 +192,6 @@ fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifes
             requires.push(requirement(item, &format!("{path}.requires[{i}]"))?);
         }
     }
-    let mut extensions = BTreeMap::new();
-    for (key, value) in optional_table(&mut data, path, "extensions")? {
-        let ns: Namespace = parse(&key, &format!("{path}.extensions"))?;
-        let Value::Table(extension) = value else {
-            return Err(field(&format!("{path}.extensions.{ns}"), "扩展必须是表"));
-        };
-        extensions.insert(ns, extension);
-    }
     finish(data, &format!("{path}."))?;
     Ok(ModuleManifest {
         id,
@@ -173,7 +203,6 @@ fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifes
         provides,
         requires,
         allow_additional_requires,
-        extensions,
     })
 }
 
@@ -246,7 +275,7 @@ fn strings(value: Value, path: &str) -> Result<Vec<String>, LoadError> {
         .collect()
 }
 
-// 已知字段逐个取走；只在内核表上检查剩余键，不进入应用扩展内容。
+// 已知字段逐个取走；任何剩余键都不是有效声明。
 fn finish(data: Table, prefix: &str) -> Result<(), LoadError> {
     if let Some(key) = data.keys().next() {
         return Err(field(

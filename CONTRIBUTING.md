@@ -4,7 +4,7 @@
 
 使用 Linux、Git、rustup 和可用的 C 链接器。进入项目根目录后，rustup 将按 [rust-toolchain.toml](rust-toolchain.toml) 选择已验证的稳定工具链。初始最低支持版本和固定验证版本相同，均为 Rust 1.91.1。无需改变用户的默认版本。软件版本使用 [semver](https://crates.io/crates/semver) 解析并比较优先级，避免自行维护预发布标识和构建元数据规则；标准库没有 SemVer 实现。仅启用默认特性，升级时复核最低 Rust 版本、依赖树和版本测试。
 
-软件包描述使用 [toml](https://crates.io/crates/toml) 的 `std`、`parse` 和 `serde` 特性读取结构化表。标准库没有 TOML 解析器；直接从表中取字段，便于先识别格式代际，再拒绝剩余的未知字段。无需单独依赖 `serde` 派生宏或启用 TOML 写入器。依赖升级时检查 `cargo tree --locked -e features`、扩展表值和非法输入用例。锁文件还可能包含未参与当前构建的可选包。
+软件包描述使用 [toml](https://crates.io/crates/toml) 的 `std`、`parse` 和 `serde` 特性读取结构化表。标准库没有 TOML 解析器；直接从表中取字段，便于先识别格式代际，再拒绝剩余的未知字段。无需单独依赖 `serde` 派生宏或启用 TOML 写入器。依赖升级时检查 `cargo tree --locked -e features`、旧清单迁移和非法输入用例。锁文件还可能包含未参与当前构建的可选包。
 
 ```bash
 rustup show active-toolchain
@@ -23,7 +23,7 @@ cargo build --locked --release
 
 ## 变更流程
 
-1. `main` 为默认分支；从最新 `dev` 创建阶段分支，向 `dev` 提交 Draft PR。仅经过人工评审再合并。初始化分支不等于产品发布。
+1. `main` 为默认分支；从最新 `dev` 创建阶段分支，验收通过、可独立合并的改动向 `dev` 提交 Ready for review PR。仅经过人工评审再合并。初始化分支不等于产品发布。
 2. 让一个提交解决一个可解释的问题。新增依赖时说明用途、标准库方案的不足及维护成本。不要为了目录完整性预建空模块。
 3. 库提供可复用机制，二进制负责进程入口与 CLI。测试优先观察公开行为；接口变更应覆盖失败和恢复路径。示例和日志只能使用合成资料，不提交令牌、配置秘密、真实原件或本地运行目录。
 4. 运行上述命令与 `git diff --check`，复核暂存内容并做密钥扫描。CI 见 [ci.yml](.github/workflows/ci.yml)。只读验证不负责打包发布，不能替代人工评审。
