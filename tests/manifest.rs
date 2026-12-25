@@ -18,7 +18,6 @@ fn module(id: &str) -> ModuleManifest {
         provides: Default::default(),
         requires: vec![],
         allow_additional_requires: false,
-        extensions: Default::default(),
     }
 }
 

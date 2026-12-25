@@ -12,7 +12,7 @@ Tenon 以模块为基本架构单元，以软件包为交付单位。本文定�
 | Service | 一组需要整体发现、依赖和绑定的能力，具有一个或多个方法；不等于某个具体实现 |
 | Method | 一次业务操作；服务契约定义参数、结果、错误与状态连续性，内核不逐方法注册 |
 
-在一个部署环境内，第一版按模块管理一个当前运行实例。包内多个模块可以共享仓库、可执行文件、只读资源和语言环境，但不隐含相互授权、状态共享、依赖或联动启停。模块均为普通模块，无特权主模块。应用可用扩展声明细分其模块角色，宿主不写死这些分类。
+在一个部署环境内，第一版按模块管理一个当前运行实例。包内多个模块可以共享仓库、可执行文件、只读资源和语言环境，但不隐含相互授权、状态共享、依赖或联动启停。模块均为普通模块，无特权主模块。业务方通过获准的 Service 契约识别角色；宿主不解释业务分类，也不转发额外业务声明。
 
 ## 名称与身份
 
@@ -49,15 +49,15 @@ Service 与 Tenon Protocol 的 `MAJOR.MINOR` 共用语法，不共用兼容规�
 
 ## 软件包描述格式
 
-软件包根目录的 `package.toml` 是静态声明，不是部署配置。第一版只接受以下字段；除扩展内容外，未知内核字段一律报错，不能把拼写错误当成缺省值。下面是格式约定，实际支持范围见[项目进度](../../README.md)。
+软件包根目录的 `package.toml` 是静态声明，不是部署配置。新交付只接受以下字段；未知字段一律报错，不能把拼写错误当成缺省值。下面是格式约定，实际支持范围见[项目进度](../../README.md)。
 
-当前 Rust 读取器接受 UTF-8 文本，最多 1 MiB（含边界）。从包目录读取时要求描述文件本身是普通文件，不接受符号链接。该检查面向读取期间稳定的本地目录，不承担并发替换防护。扩展保留 TOML 数据值，不保留注释、排版或键顺序。
+当前 Rust 读取器接受 UTF-8 文本，最多 1 MiB（含边界）。从包目录读取时要求描述文件本身是普通文件，不接受符号链接。该检查面向读取期间稳定的本地目录，不承担并发替换防护。
 
 | 位置 | 必填 | 可选 |
 |---|---|---|
 | 顶层 | `manifest_version`、`package` 表、非空 `modules` 表数组 | 无 |
 | `package` | `namespace`、`id`、`version` | `name`、`description` |
-| 每个模块 | `id`、`version`、`protocol`、`command` | `name`、`description`、`provides`、`requires`、`allow_additional_requires`、`extensions` |
+| 每个模块 | `id`、`version`、`protocol`、`command` | `name`、`description`、`provides`、`requires`、`allow_additional_requires` |
 | 每项 `requires` | `service`、`version` | `optional`，布尔值，默认 `false` |
 
 - `manifest_version` 是独立的正整数格式代际，第一版只接受整数 `1`，不从其他版本推断。身份、软件版本、协议版本、服务版本及展示字段都用字符串。
@@ -65,7 +65,7 @@ Service 与 Tenon Protocol 的 `MAJOR.MINOR` 共用语法，不共用兼容规�
 - `command` 是非空字符串数组。第一项是相对包根目录的显式文件路径（如 `./worker` 或 `bin/worker`），不能是裸命令名、绝对路径、以 `/` 或 `/.` 结尾的目录形式，也不能含 `..` 路径段。各项不得含 NUL。其余参数原样传递，不经 Shell 拆词或展开。默认工作目录为包根目录，不搜索 `PATH`。字面校验不能证明文件存在、可执行或链接目标在包内，实际入口仍须在[安装与启动](management.md#安装升级与恢复)时核验。
 - `provides` 是从完整服务 ID 到非空版本数组的表。`requires` 是依赖表数组，每个模块对同一服务至多声明一次，不因主版本或可选性不同而放宽。两者省略均为空；包外提供者缺席不影响描述本身的合法性。
 - `allow_additional_requires` 为布尔值，缺省 `false`。只有显式 `true` 的模块可以接受[部署补充依赖](management.md#部署补充依赖)。补充项不改写包描述、不指定提供者、不增加任何必要依赖或授权。模块仍需以自己的业务规则检查可接受的服务和方法。
-- `modules.extensions` 的直接子键必须是合法的单段命名空间，值必须是表。表内允许应用自定义嵌套数据；宿主保留内容，不解释业务语义，也不据此启用模块或授予权限。省略时无扩展。
+- 不接受 `modules.extensions` 或 `role`。应用通过普通服务方法描述其业务能力，不增设宿主发现通道。旧部署的处理见[迁移说明](management.md#退出旧扩展表)。
 
 ### 静态读取与协议预检
 
@@ -96,6 +96,7 @@ command = ["./bin/calculator"]
 
 [[modules]]
 id = "consumer"
+name = "计算器"
 version = "1.0.0"
 protocol = "1.0"
 command = ["./bin/consumer"]
@@ -109,9 +110,6 @@ optional = false
 service = "demo.logging"
 version = "1.0"
 optional = true
-
-[modules.extensions.demo.panel]
-label = "计算器"
 ```
 
 同包关系没有赋予调用权。还需部署明确批准提供和使用 `demo.arithmetic`。宿主如何筛选提供者见[服务依赖与绑定](runtime.md#服务依赖与绑定)；这两个模块如何交互见[服务调用示例](../protocol/README.md#服务调用)。

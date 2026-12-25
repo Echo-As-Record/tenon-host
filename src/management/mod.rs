@@ -79,6 +79,7 @@ struct Deployment {
     catalog: Catalog,
     paths: Paths,
     isolated: BTreeSet<String>,
+    legacy: BTreeSet<String>,
 }
 
 impl Deployment {
@@ -92,6 +93,7 @@ impl Deployment {
 impl StateFile {
     fn deployment(&self, root: &Path) -> io::Result<Deployment> {
         let mut isolated = BTreeSet::new();
+        let mut legacy = BTreeSet::new();
         let mut catalog = Catalog::new();
         let mut paths = Paths::new();
         for (id, pkg) in &self.active {
@@ -100,7 +102,10 @@ impl StateFile {
                 let dir = storage::location(root, id, pkg)?;
                 crate::deployment::owned(&dir, true)?;
                 pkg.fingerprint.verify(&dir)?;
-                let manifest = storage::manifest(&dir)?;
+                let (manifest, had_extensions) = storage::installed_manifest(&dir)?;
+                if had_extensions {
+                    legacy.insert(id.clone());
+                }
                 Ok::<_, io::Error>((dir, manifest))
             })();
             let (dir, manifest) = match checked {
@@ -139,6 +144,7 @@ impl StateFile {
             catalog,
             paths,
             isolated,
+            legacy,
         })
     }
     fn change(&mut self, words: &[&str]) -> io::Result<ModuleId> {
@@ -205,6 +211,7 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
         catalog: old,
         paths,
         isolated,
+        legacy,
     } = state.deployment(base)?;
     if let Some(up) = &state.pending {
         let current = state
@@ -367,6 +374,9 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                     p.version,
                     p.fingerprint.label()
                 );
+                if legacy.contains(id) {
+                    println!("{id} legacy_extensions=true");
+                }
             }
             if let Some(u) = &state.pending {
                 println!("verifying {} from {}", u.package, u.previous.version);

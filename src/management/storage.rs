@@ -104,7 +104,25 @@ fn copy_tree(source: &Path, target: &Path, depth: usize) -> io::Result<()> {
 }
 
 pub(super) fn manifest(p: &Path) -> io::Result<PackageManifest> {
-    let pkg = PackageManifest::read_from(p).map_err(|_| invalid("invalid package manifest"))?;
+    let pkg = PackageManifest::read_from(p).map_err(|error| {
+        if matches!(error, crate::manifest::LoadError::RemovedExtensions { .. }) {
+            invalid("modules.extensions is no longer accepted; migrate to service contracts")
+        } else {
+            invalid("invalid package manifest")
+        }
+    })?;
+    check_entry(p, &pkg)?;
+    Ok(pkg)
+}
+
+pub(super) fn installed_manifest(p: &Path) -> io::Result<(PackageManifest, bool)> {
+    let (pkg, legacy) =
+        PackageManifest::read_installed(p).map_err(|_| invalid("invalid installed manifest"))?;
+    check_entry(p, &pkg)?;
+    Ok((pkg, legacy))
+}
+
+fn check_entry(p: &Path, pkg: &PackageManifest) -> io::Result<()> {
     pkg.check_protocols(&["1.0".parse().unwrap()])
         .map_err(|_| invalid("incompatible protocol"))?;
     for m in pkg.modules() {
@@ -114,7 +132,7 @@ pub(super) fn manifest(p: &Path) -> io::Result<PackageManifest> {
             return Err(invalid("invalid package entry"));
         }
     }
-    Ok(pkg)
+    Ok(())
 }
 
 pub(super) struct Stage(Option<PathBuf>);
