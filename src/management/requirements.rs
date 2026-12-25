@@ -105,8 +105,12 @@ impl StateFile {
             .ok_or(invalid("unknown module"))?;
         policy.replace_additional(read(path)?);
         // 仅更改内存中的候选；完整校验过后再原子发布，不保存外部文件路径。
-        let (catalog, paths) = self.deployment(root.path())?;
-        preflight(root, &catalog[&id].module, &paths[&id])?;
+        let deployment = self.deployment(root.path())?;
+        preflight(
+            root,
+            &deployment.require(&id)?.module,
+            &deployment.paths[&id],
+        )?;
         storage::save(root.path(), self)
     }
 

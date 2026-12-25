@@ -51,3 +51,5 @@ M4 使用 Tokio 驱动进程、管道、限长队列、信号及计时器。标�
 M8 使用 serde 派生宏对持久化管理记录做强类型编解码和未知字段检查，避免手工字段转换遗漏恢复状态。升级时复查宏依赖、状态代际和中断恢复测试。管理命令需在 Linux 本地文件系统执行。
 
 M9 集成测试需要 PATH 中可用的 Node.js 18+。通过 process.execPath 为临时夹具写入绝对解释器路径，模块不继承宿主 PATH。测试保持同一 Rust 宿主和 Python 消费者代码，在停止夹具后以 Node.js 替换 Python 提供者。另用文件信号控制阻塞及异常退出，核对独立调用链的乱序结果与实例连续性。仅测试进程内目录的实现替换，实际安装升级由 M8 管理测试覆盖。
+
+T2 使用 [RustCrypto sha2](https://crates.io/crates/sha2) 0.10.9（关闭默认特性）流式核验包内文件。标准库没有 SHA-256，避免自制摘要实现或依赖外部命令与其输出格式。升级时核对 `cargo tree --locked -p sha2`、Rust 最低版本、ARM64 构建和[固定字节向量](src/integrity.rs)；改变编码须独立设计版本及旧审批迁移。运行 `cargo test --locked --test integrity` 验证真实 CLI 及隔离恢复，不使用现有部署目录。

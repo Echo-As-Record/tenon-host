@@ -81,4 +81,4 @@
 
 ## T1–T3 · 服务发现与交付边界（评审草案）
 
-见[服务提供者元信息与软件包交付边界](provider-metadata-and-package-integrity.md)。T1 只扩充获准消费者的绑定快照；T2 整包审批核验和 T3 旧扩展表迁移另行评审，不是当前可用功能。
+见[服务提供者元信息与软件包交付边界](provider-metadata-and-package-integrity.md)。T1 只扩充获准消费者的绑定快照；T2 增加[可选整包指纹](../architecture/management.md#可选整包指纹)和按包隔离，T3 旧扩展表迁移仅为后续计划。
