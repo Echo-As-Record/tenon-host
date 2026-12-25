@@ -40,6 +40,7 @@ result = await peer.call(binding, "double", {"n": 4}, timeout_ms=3000)
 ```
 
 - `snapshot(service)` 返回当前不可变快照或 `None`。`await peer.services(service)` 向宿主查询并按修订合并；旧响应不能覆盖新通知。`changed` 是合并通知的事件，不是变更日志；先清除事件再读取需要的快照。`select` 只在指定服务、提供者、相同主版本且次版本足够时返回绑定 ID，不自动改投其他实例。
+- `snapshot.bindings` 中 `Binding.version` 是服务版本；`provider_version` 是提供者的模块软件版本，`provider_name` 和 `provider_description` 是展示文字。缺省展示文字或旧宿主没有交付的字段为 `None`。不要用展示文字选择提供者，也不要用服务版本填充缺失的软件版本。详见[绑定字段](../../docs/protocol/README.md#初始化与服务发现)。
 - `invoke` 处理期间派生的调用必须传 `parent=request_id`。身份由宿主填入；`caller` 不是业务账号或用户授权。调用者传对象参数，返回值可以是任意协议允许的 JSON 值，包括标量和 `null`。大型原件另用独立数据通道。
 - 处理器主动抛出 `ServiceError(kind)` 时，仅发送可公开的业务类型，不转发异常正文。调用方捕获 `RpcError`，读取 `code`、`execution` 与可选 `kind`。不可信业务字段不能证明 `not_started`。超时、取消、断连不能推断回滚；SDK 不重试。连接和协议本身失败还可能抛出 I/O 或格式异常，应停止使用该会话。
 - 当前最多 128 个出站等待项、16 个并行业务处理；超额调用不进入业务代码。可用 `Session.stdio(busy_type="demo.math.busy")` 选择契约定义的过载错误。未指定时返回框架错误，当前宿主只透传业务错误，调用方可能收到 `invalid_provider_response`。单帧上限包括 LF，最长 1 MiB。调用默认预算 10 秒，允许 1–30000 毫秒；本地额外保留 1 秒等待宿主终态。写入中断后不再续写可能残缺的字节流。

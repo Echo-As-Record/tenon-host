@@ -5,12 +5,13 @@ use crate::{
     lifecycle::success,
     manifest::{ModuleManifest, ServiceRequirement},
     rpc,
-    version::ServiceVersion,
+    version::{ServiceVersion, SoftwareVersion},
 };
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
+    sync::Arc,
 };
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -103,14 +104,37 @@ pub struct Binding {
     pub service: ServiceId,
     pub version: ServiceVersion,
 }
+
+/// 公开文字只用于发现。转发调用时仍仅复制 Binding，不携带长描述或完整清单。
+#[derive(PartialEq, Eq)]
+struct AdvertisedBinding {
+    route: Binding,
+    provider_version: SoftwareVersion,
+    provider_name: Option<String>,
+    provider_description: Option<String>,
+}
+
+impl AdvertisedBinding {
+    fn value(&self) -> Value {
+        json!({
+            "id": self.route.id,
+            "provider": self.route.provider.as_str(),
+            "version": self.route.version.to_string(),
+            "provider_version": self.provider_version.to_string(),
+            "provider_name": self.provider_name,
+            "provider_description": self.provider_description,
+        })
+    }
+}
+
 struct Snapshot {
     authorized: bool,
     revision: u64,
-    bindings: Vec<Binding>,
+    bindings: Vec<Arc<AdvertisedBinding>>,
 }
 impl Snapshot {
     fn value(&self) -> Value {
-        let bindings:Vec<_>=self.bindings.iter().map(|b|json!({"id":b.id,"provider":b.provider.as_str(),"version":b.version.to_string()})).collect();
+        let bindings: Vec<_> = self.bindings.iter().map(|b| b.value()).collect();
         json!({"revision":self.revision,"bindings":bindings})
     }
 }
@@ -138,6 +162,7 @@ impl View {
         self.snapshots
             .values()
             .flat_map(|s| &s.bindings)
+            .map(|b| &b.route)
             .find(|b| b.id == id)
     }
     pub(crate) fn required_providers(&self, entry: &Entry) -> BTreeSet<ModuleId> {
@@ -147,7 +172,7 @@ impl View {
             .iter()
             .filter(|r| !r.optional)
             .filter_map(|r| self.snapshots.get(&r.service))
-            .flat_map(|s| s.bindings.iter().map(|b| b.provider.clone()))
+            .flat_map(|s| s.bindings.iter().map(|b| b.route.provider.clone()))
             .collect()
     }
     pub fn query(&self, service: &str) -> Option<Value> {
@@ -170,41 +195,61 @@ impl View {
         }
         self.valid = false;
         let mut changes = vec![];
+        // 初始化的全部依赖同处一帧；动态更新每个服务单独成帧。
+        // 先按公开文字的原始字节做下界检查，避免同一长描述被跨服务大量复制。
+        // 转义和信封的实际大小仍由 rpc::encode 最终核验。
+        let mut initial_bytes = 0;
         for req in &entry.module.requires {
             let service = &req.service;
             let previous = self.snapshots.get(service);
             let authorized = entry.grants.consume.contains(service);
             let mut bindings = vec![];
+            let mut bytes = if previous.is_none() { initial_bytes } else { 0 };
             for (provider, instance) in ready {
-                let Some(version) = all.get(provider).and_then(|p| entry.eligible(req, p)) else {
+                let Some(p) = all.get(provider) else {
                     continue;
                 };
+                let Some(version) = entry.eligible(req, p) else {
+                    continue;
+                };
+                bytes += p.module.name.as_ref().map_or(0, String::len)
+                    + p.module.description.as_ref().map_or(0, String::len);
+                if bytes >= rpc::LIMIT {
+                    return Err(invalid("frame exceeds 1 MiB"));
+                }
                 let old = previous.and_then(|s| {
                     let index = s
                         .bindings
-                        .binary_search_by(|b| b.provider.cmp(provider))
+                        .binary_search_by(|b| b.route.provider.cmp(provider))
                         .ok()?;
                     s.bindings
                         .get(index)
-                        .filter(|b| b.instance == *instance && b.version == version)
+                        .filter(|b| b.route.instance == *instance && b.route.version == version)
                 });
-                let id = match old {
-                    Some(b) => b.id.clone(),
-                    None => {
-                        self.next = self
-                            .next
-                            .checked_add(1)
-                            .ok_or(invalid("binding exhaustion"))?;
-                        format!("b{}-{}", self.owner, self.next)
-                    }
-                };
-                bindings.push(Binding {
-                    id,
-                    provider: provider.clone(),
-                    instance: instance.clone(),
-                    service: service.clone(),
-                    version,
-                });
+                // 同一运行实例的清单固定。其他提供者变化时复用已有快照项。
+                if let Some(existing) = old {
+                    bindings.push(Arc::clone(existing));
+                    continue;
+                }
+                self.next = self
+                    .next
+                    .checked_add(1)
+                    .ok_or(invalid("binding exhaustion"))?;
+                bindings.push(Arc::new(AdvertisedBinding {
+                    route: Binding {
+                        id: format!("b{}-{}", self.owner, self.next),
+                        provider: provider.clone(),
+                        instance: instance.clone(),
+                        service: service.clone(),
+                        version,
+                    },
+                    provider_version: p.module.version.clone(),
+                    provider_name: p.module.name.clone(),
+                    provider_description: p.module.description.clone(),
+                }));
+            }
+            if previous.is_none() {
+                initial_bytes = bytes;
             }
             if bindings.is_empty() && !req.optional {
                 return Err(invalid("required service unavailable"));

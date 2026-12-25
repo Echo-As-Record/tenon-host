@@ -43,6 +43,96 @@ fn full_snapshots_or_disconnect() {
     assert!(view.refresh(&c, &all, &ready).is_err());
     assert!(view.query("demo.x").is_none());
 }
+
+#[test]
+fn public_metadata_tracks_only_visible_bindings() {
+    use serde_json::json;
+    let mut c = entry("consumer", "", "x");
+    c.module.requires[0].optional = true;
+    let mut a = entry("a", "x", "");
+    a.module.version = "2.3.4-beta.1+build.7".parse().unwrap();
+    a.module.name = Some("示例".into());
+    a.module.description = Some("第一行\n第二行".into());
+    let mut b = entry("b", "x", "");
+    let grant = std::mem::take(&mut b.grants);
+    let mut catalog = Catalog::from([(id("a"), a), (id("b"), b)]);
+    let mut ready = Ready::from([(id("a"), "first".into()), (id("b"), "second".into())]);
+    let mut view = View::new("consumer");
+    view.refresh(&c, &catalog, &ready).unwrap();
+    let initial = view.initial(&c).unwrap();
+    let original = initial[0]["bindings"][0]["id"].as_str().unwrap();
+    let expected = json!({
+        "id": original, "provider": "demo.minimal.a", "version": "1.2",
+        "provider_version": "2.3.4-beta.1+build.7", "provider_name": "示例",
+        "provider_description": "第一行\n第二行"
+    });
+    assert_eq!(initial[0]["version"], "1.1");
+    assert_eq!(initial[0]["bindings"], json!([expected]));
+    assert_eq!(
+        view.query("demo.x").unwrap()["bindings"],
+        initial[0]["bindings"]
+    );
+    catalog.get_mut(&id("b")).unwrap().grants = grant;
+    let update = view.refresh(&c, &catalog, &ready).unwrap();
+    let items = &update[0]["params"]["bindings"];
+    assert_eq!(items, &view.query("demo.x").unwrap()["bindings"]);
+    assert_eq!(
+        items,
+        &json!([expected, {
+            "id": items[1]["id"], "provider": "demo.minimal.b", "version": "1.2",
+            "provider_version": "0.2.0", "provider_name": null, "provider_description": null
+        }])
+    );
+    assert!(view.refresh(&c, &catalog, &ready).unwrap().is_empty());
+    ready.insert(id("a"), "replacement".into());
+    let new = &mut catalog.get_mut(&id("a")).unwrap().module;
+    new.version = "2.3.5".parse().unwrap();
+    new.name = Some(String::new());
+    let update = view.refresh(&c, &catalog, &ready).unwrap();
+    let next = &update[0]["params"]["bindings"];
+    assert_eq!(next[0]["provider_version"], "2.3.5");
+    assert_eq!(next[0]["provider_name"], "");
+    assert_eq!(next[1], items[1]);
+    assert!(view.binding("consumer", original).is_none());
+    assert_ne!(next[0]["id"], expected["id"]);
+    catalog.get_mut(&id("a")).unwrap().grants = Grants::default();
+    let update = view.refresh(&c, &catalog, &ready).unwrap();
+    assert_eq!(update[0]["params"]["bindings"], json!([items[1]]));
+}
+
+#[test]
+fn escaped_metadata_must_fit_the_complete_frame() {
+    let mut c = entry("consumer", "", "x");
+    c.module.requires[0].optional = true;
+    let mut p = entry("p", "x", "");
+    p.module.description = Some("\n".repeat(tenon_host::rpc::LIMIT / 2));
+    let all = Catalog::from([(id("p"), p)]);
+    let ready = Ready::from([(id("p"), "instance".into())]);
+    let mut view = View::new("consumer");
+    view.refresh(&c, &all, &Ready::new()).unwrap();
+    assert!(view.refresh(&c, &all, &ready).is_err());
+    assert!(view.initial(&c).is_err());
+    assert!(view.query("demo.x").is_none());
+}
+
+#[test]
+fn initial_frame_counts_metadata_across_services() {
+    let mut c = entry("c", "", "x");
+    let other = entry("c", "", "y");
+    c.module.requires.extend(other.module.requires);
+    c.grants.consume.extend(other.grants.consume);
+    let mut p = entry("p", "x", "");
+    let other = entry("p", "y", "");
+    p.module.provides.extend(other.module.provides);
+    p.grants.provide.extend(other.grants.provide);
+    p.module.description = Some("d".repeat(tenon_host::rpc::LIMIT / 2));
+    let mut view = View::new("consumer");
+    let all = Catalog::from([(id("p"), p)]);
+    let ready = Ready::from([(id("p"), "instance".into())]);
+    assert!(view.refresh(&c, &all, &ready).is_err());
+    assert!(view.initial(&c).is_err());
+}
+
 const READY: &str = r#"
 send(id=1,result={})
 send(id=1,method="tenon.ready",params={})

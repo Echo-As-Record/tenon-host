@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from tenon_sdk import LIMIT, MAX_ID, RpcError, ServiceError, Session, encode
+from tenon_sdk import LIMIT, MAX_ID, Binding, RpcError, ServiceError, Session, encode
 
 PROVIDER = "example.words.lookup"
 SERVICE = "example.words"
@@ -134,6 +134,55 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
             (reason.exception.code, reason.exception.execution), (-32002, "not_started")
         )
         self.write.assert_not_called()
+
+    async def test_provider_metadata_is_not_the_service_version(self):
+        run = await self.activate()
+        (legacy,) = self.peer.snapshot(SERVICE).bindings
+        self.assertEqual(legacy, Binding("current", PROVIDER, "2.3"))
+        self.assertIsNone(legacy.provider_version)
+        item = BINDING | {
+            "id": "new",
+            "provider_version": "4.0.1-rc.2+linux",
+            "provider_name": "词典",
+            "provider_description": None,
+        }
+        query = asyncio.create_task(self.peer.services(SERVICE))
+        sent = await self.receive()
+        self.feed(
+            {
+                "method": "tenon.services_changed",
+                "params": VIEW | {"revision": 3, "bindings": [item]},
+            }
+        )
+        self.feed({"id": sent["id"], "result": {"revision": 2, "bindings": [BINDING]}})
+        view = await query
+        (current,) = view.bindings
+        self.assertEqual(current.provider_version, "4.0.1-rc.2+linux")
+        self.assertEqual(current.provider_name, "词典")
+        self.assertIsNone(current.provider_description)
+        self.assertEqual(self.peer.select(SERVICE, PROVIDER, "2.3"), "new")
+        self.assertIsNone(self.peer.select(SERVICE, PROVIDER, "4.0"))
+        await self.stop(run)
+
+    async def test_malformed_metadata_never_partially_replaces_a_snapshot(self):
+        self.peer.refresh(VIEW)
+        original = self.peer.snapshot(SERVICE)
+        for invalid in (
+            {"provider_name": 1},
+            {"provider_description": False},
+            {"provider_version": None},
+            {"provider_version": ""},
+        ):
+            bad = BINDING | {"provider": "other.words.main", "id": "other"} | invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.peer.refresh(VIEW | {"revision": 2, "bindings": [BINDING, bad]})
+            self.assertIs(self.peer.snapshot(SERVICE), original)
+        item = BINDING | {"provider_name": "", "provider_description": ""}
+        self.peer.refresh(VIEW | {"revision": 2, "bindings": [item]})
+        (binding,) = self.peer.snapshot(SERVICE).bindings
+        self.assertEqual(
+            (binding.provider_name, binding.provider_description), ("", "")
+        )
 
     async def test_notification_wins_against_older_query(self):
         run = await self.activate()
