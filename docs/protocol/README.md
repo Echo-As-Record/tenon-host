@@ -35,12 +35,24 @@ Tenon Protocol 是宿主与本地模块进程之间的双向通信协议，用�
 
 以计算器为例，消费者 `demo.calculator.consumer` 请求算术服务 `demo.arithmetic`，声明的最低版本为 `1.1`。提供者 `demo.calculator.main` 支持 `1.2` 和 `2.0`。只有 `1.2` 与要求的主版本相同且次版本足够高，因此本次绑定使用 `1.2`。完整声明见[模块描述示例](../architecture/model.md#模块描述示例)。
 
+**绑定的公开字段（T1 候选）。** 三个入口 `tenon.initialize` 的依赖快照、`tenon.services` 的结果和 `tenon.services_changed` 的通知都使用下列同一组绑定字段。宿主从当前已获准且就绪的提供者取值，不接受业务进程覆盖。消费者应忽略不认识的绑定字段。
+
+| 字段 | 含义 |
+|---|---|
+| `id` | 当前消费者连接内的绑定引用；提供者重启后不得复用旧引用 |
+| `provider` | 完整 Module ID |
+| `version` | 本次匹配的 Service 契约版本；外层依赖的 `version` 是消费者的最低要求 |
+| `provider_version` | 提供者 Module 的完整 SemVer，含预发布与构建标识；不是 Package 或服务版本 |
+| `provider_name`、`provider_description` | 模块清单中的展示字符串，未声明为 JSON `null`，显式空字符串保留 |
+
+后三个新增字段在旧宿主上可能缺失。不能用服务版本补填未知的软件版本，也不以展示文字、软件版本或包版本决定服务兼容性。元信息只在原有可见范围内交付，不包含实例标识、程序路径、权限、指纹或私有配置。更新前应检查旧清单的展示文字适合公开给消费者，确认旧消费者允许额外字段，并按完整快照复核单帧预算。
+
 下列 JSON 代码块每行是一条独立消息，行尾 LF；方向由上下文标注，不在线上加入额外前缀。路径只表示合成部署示例。
 
 宿主 → 消费者 `initialize`，消费者 → 宿主接受响应，然后消费者发起 `ready`，宿主确认。两个方向可分别使用编号 1。
 
 ```jsonl
-{"jsonrpc":"2.0","id":1,"method":"tenon.initialize","params":{"protocol":"1.0","module":{"id":"demo.calculator.consumer","version":"1.0.0"},"instance":"r8","config":{},"resources":{"package":"/opt/demo/calculator","data":"/var/lib/demo/consumer","cache":"/var/cache/demo/consumer","runtime":"/run/demo/r8"},"dependencies":[{"service":"demo.arithmetic","version":"1.1","revision":1,"bindings":[{"id":"b17","provider":"demo.calculator.main","version":"1.2"}]},{"service":"demo.logging","version":"1.0","revision":1,"bindings":[]}]}}
+{"jsonrpc":"2.0","id":1,"method":"tenon.initialize","params":{"protocol":"1.0","module":{"id":"demo.calculator.consumer","version":"1.0.0"},"instance":"r8","config":{},"resources":{"package":"/opt/demo/calculator","data":"/var/lib/demo/consumer","cache":"/var/cache/demo/consumer","runtime":"/run/demo/r8"},"dependencies":[{"service":"demo.arithmetic","version":"1.1","revision":1,"bindings":[{"id":"b17","provider":"demo.calculator.main","version":"1.2","provider_version":"2.0.1","provider_name":null,"provider_description":null}]},{"service":"demo.logging","version":"1.0","revision":1,"bindings":[]}]}}
 {"jsonrpc":"2.0","id":1,"result":{}}
 {"jsonrpc":"2.0","id":1,"method":"tenon.ready","params":{}}
 {"jsonrpc":"2.0","id":1,"result":{}}
@@ -52,7 +64,7 @@ Tenon Protocol 是宿主与本地模块进程之间的双向通信协议，用�
 
 ```jsonl
 {"jsonrpc":"2.0","id":2,"method":"tenon.services","params":{"service":"demo.arithmetic"}}
-{"jsonrpc":"2.0","id":2,"result":{"revision":1,"bindings":[{"id":"b17","provider":"demo.calculator.main","version":"1.2"}]}}
+{"jsonrpc":"2.0","id":2,"result":{"revision":1,"bindings":[{"id":"b17","provider":"demo.calculator.main","version":"1.2","provider_version":"2.0.1","provider_name":null,"provider_description":null}]}}
 ```
 
 ## 服务调用
@@ -69,7 +81,7 @@ Tenon Protocol 是宿主与本地模块进程之间的双向通信协议，用�
 另一提供者在本地获准并就绪后，宿主 → 消费者。新增候选不改变旧绑定。
 
 ```jsonl
-{"jsonrpc":"2.0","method":"tenon.services_changed","params":{"service":"demo.arithmetic","revision":2,"bindings":[{"id":"b17","provider":"demo.calculator.main","version":"1.2"},{"id":"b25","provider":"other.math.main","version":"1.1"}]}}
+{"jsonrpc":"2.0","method":"tenon.services_changed","params":{"service":"demo.arithmetic","revision":2,"bindings":[{"id":"b17","provider":"demo.calculator.main","version":"1.2","provider_version":"2.0.1","provider_name":null,"provider_description":null},{"id":"b25","provider":"other.math.main","version":"1.1","provider_version":"0.7.0+linux","provider_name":"备用计算器","provider_description":"基础算术"}]}}
 ```
 
 ## 错误与执行状态
