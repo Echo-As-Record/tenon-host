@@ -120,7 +120,30 @@ def _finite(value: str) -> float:
 class Binding:
     id: str
     provider: str
-    version: str
+    version: str  # Service contract, not the provider's software version.
+    provider_version: str | None = None
+    provider_name: str | None = None
+    provider_description: str | None = None
+
+    @classmethod
+    def _from_wire(cls, item: Frame) -> Binding:
+        # Older hosts send only the first three fields. Do not guess a module version.
+        version = _text(item["version"])
+        _pair(version)
+        software = (
+            _text(item["provider_version"]) if "provider_version" in item else None
+        )
+        name, description = item.get("provider_name"), item.get("provider_description")
+        if any(v is not None and not isinstance(v, str) for v in (name, description)):
+            raise ValueError("invalid provider metadata")
+        return cls(
+            _text(item["id"]),
+            _text(item["provider"]),
+            version,
+            software,
+            name,
+            description,
+        )
 
 
 @dataclass(frozen=True)
@@ -236,10 +259,7 @@ class Session:
         providers: set[str] = set()
         ids: set[str] = set()
         for item in update["bindings"]:
-            binding = Binding(
-                _text(item["id"]), _text(item["provider"]), _text(item["version"])
-            )
-            _pair(binding.version)
+            binding = Binding._from_wire(item)
             if binding.provider in providers or binding.id in ids:
                 raise ValueError("ambiguous snapshot")
             providers.add(binding.provider)

@@ -11,12 +11,12 @@ use tenon_host::lifecycle::{Shutdown, State};
 async fn python_sdk_round_trip_and_graceful_stop() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
+    let mut producer = entry("producer", "math", "");
+    producer.module.name = Some("计算器".into());
+    producer.module.description = Some("双倍".into());
     let mut h = host(
         root,
-        vec![
-            (entry("producer", "math", ""), ""),
-            (entry("client", "", "math"), ""),
-        ],
+        vec![(producer, ""), (entry("client", "", "math"), "")],
     );
     h.grace = Duration::from_secs(2);
     for name in ["producer", "client"] {

@@ -21,6 +21,12 @@ async def main():
             and Path(peer.resources["package"]) == Path.cwd()
         )
 
+        if module != provider:
+            (item,) = peer.snapshot(service).bindings
+            assert (item.provider, item.version) == (provider, "1.2")
+            assert item.provider_version == "0.2.0"
+            assert (item.provider_name, item.provider_description) == ("计算器", "双倍")
+
     async def invoke(request_id, params):
         assert params["caller"]["module"] == "demo.minimal.client"
         assert params["service"] == service and params["version"] == "1.2"
@@ -36,7 +42,9 @@ async def main():
         return n * 2
 
     async def work():
+        initial = peer.snapshot(service)
         view = await peer.services(service)
+        assert initial == view
         binding = peer.select(service, provider, "1.1")
         assert binding == view.bindings[0].id
         assert peer.select(service, provider, "1.3") is None
