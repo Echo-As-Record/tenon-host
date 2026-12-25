@@ -4,6 +4,7 @@ pub mod deployment;
 pub mod discovery;
 pub mod host;
 pub mod identity;
+mod integrity;
 pub mod lifecycle;
 pub mod management;
 pub mod manifest;

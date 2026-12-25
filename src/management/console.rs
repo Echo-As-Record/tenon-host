@@ -33,6 +33,14 @@ fn control(host: &mut Host, root: &Path, state: &mut StateFile, line: &str) -> i
     match args.as_slice() {
         ["stop"] => return Ok(true),
         ["status"] => {
+            for (pkg, installed) in &state.active {
+                if installed.modules.keys().any(|name| {
+                    name.parse::<ModuleId>()
+                        .is_ok_and(|id| !host.catalog().contains_key(&id))
+                }) {
+                    println!("{pkg} quarantined");
+                }
+            }
             for id in host.catalog().keys() {
                 println!(
                     "{id} {:?} {:?} shutdown={:?}",
@@ -45,6 +53,9 @@ fn control(host: &mut Host, root: &Path, state: &mut StateFile, line: &str) -> i
         }
         _ => (),
     }
+    if state.pending.is_some() {
+        return Err(invalid("pending verification: recover first"));
+    }
     let mut next = StateFile {
         format: 1,
         active: state.active.clone(),
@@ -52,7 +63,16 @@ fn control(host: &mut Host, root: &Path, state: &mut StateFile, line: &str) -> i
         garbage: vec![],
     };
     let id = next.change(&args)?;
-    let (new, _) = next.deployment(root)?;
+    // 在线控制只用已核验的运行快照，不在事件循环中重新读取整棵程序目录。
+    let mut new = host.catalog().clone();
+    let entry = new.get_mut(&id).ok_or(invalid("module unavailable"))?;
+    let policy = next
+        .active
+        .values()
+        .find_map(|p| p.modules.get(id.as_str()))
+        .ok_or(invalid("missing policy"))?;
+    entry.grants = policy.grants(&entry.module)?;
+    entry.enabled = policy.enabled;
     let toggle = matches!(args[0], "enable" | "disable");
     if toggle {
         if args[0] == "disable" && args.len() == 2 {
@@ -121,6 +141,14 @@ async fn verify(
         }
         sleep(Duration::from_millis(5)).await;
     }
+    // 最终提交前再次核对成品；隔离的目标不能进入此处。
+    let pending = state.pending.as_ref().unwrap();
+    let pkg = &state.active[&pending.package];
+    if !pkg.fingerprint.unbound() {
+        let path = storage::location(root, &pending.package, pkg)?;
+        pkg.fingerprint.verify(&path)?;
+    }
+    storage::check_retirement(root, &pending.package, &pending.previous)?;
     let up = state.pending.take().unwrap();
     state.garbage.push((up.package, up.previous));
     storage::save(root, state)?;
@@ -141,7 +169,23 @@ pub(super) async fn run(
     let mut catalog = catalog;
     let mut targets = BTreeSet::new();
     let mut selected = BTreeSet::new();
+    let mut deferred = false;
     if let Some(up) = &state.pending {
+        let pkg = &state.active[&up.package];
+        let waiting = blocked(&catalog);
+        deferred = pkg.modules.keys().any(|name| {
+            name.parse::<ModuleId>().map_or(true, |id| {
+                !catalog.contains_key(&id) || waiting.contains_key(&id)
+            })
+        });
+        if deferred && verify_only {
+            return Err(invalid(
+                "upgrade pending: restore package integrity and dependencies before recovery",
+            ));
+        }
+        if deferred {
+            eprintln!("tenon: upgrade pending; verification deferred, management restricted");
+        }
         targets = catalog
             .keys()
             .filter(|id| {
@@ -174,11 +218,21 @@ pub(super) async fn run(
         }
     }
     let mut host = Host::new(root, catalog, paths)?;
+    for pkg in state.active.values().filter(|p| !p.fingerprint.unbound()) {
+        for id in pkg.modules.keys() {
+            host.bind_approval(
+                id.parse().map_err(|_| invalid("invalid module id"))?,
+                pkg.fingerprint.clone(),
+            );
+        }
+    }
     let result = async {
-        tokio::select! {
-            result=verify(&mut host,&dir,&mut state,&targets,&selected)=>result?,
-            _=term.recv()=>return Err(io::ErrorKind::Interrupted.into()),
-            _=interrupt.recv()=>return Err(io::ErrorKind::Interrupted.into()),
+        if !deferred {
+            tokio::select! {
+                result=verify(&mut host,&dir,&mut state,&targets,&selected)=>result?,
+                _=term.recv()=>return Err(io::ErrorKind::Interrupted.into()),
+                _=interrupt.recv()=>return Err(io::ErrorKind::Interrupted.into()),
+            }
         }
         if verify_only {
             return Ok(());

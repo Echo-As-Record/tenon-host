@@ -3,12 +3,13 @@ use crate::{
     deployment::{Root, invalid},
     discovery::{Catalog, Grants, Ready, View},
     identity::ModuleId,
+    integrity::{Approval, LaunchChecks},
     lifecycle::{Instance, Retry, Shutdown, State, reject, success},
 };
 mod routing;
 use crate::rpc::Incoming;
 use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
-use tokio::{task::JoinHandle, time::Instant};
+use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
 
 struct Live {
     process: Instance,
@@ -19,6 +20,8 @@ struct Live {
 #[derive(Default)]
 struct Slot {
     live: Option<Live>,
+    approval: Approval,
+    checking: Option<oneshot::Receiver<bool>>,
     retiring: Option<JoinHandle<io::Result<Shutdown>>>,
     last_shutdown: Option<Shutdown>,
     retry: Retry,
@@ -75,6 +78,11 @@ impl Host {
             grace: Duration::from_secs(10),
             startup: Duration::from_secs(30),
         })
+    }
+    pub(crate) fn bind_approval(&mut self, id: ModuleId, approval: Approval) {
+        if let Some(slot) = self.slots.get_mut(&id) {
+            slot.approval = approval;
+        }
     }
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
@@ -136,6 +144,7 @@ impl Host {
         s.after = None;
         s.retry = Retry::default();
         if !on {
+            s.checking = None;
             self.ready.remove(id);
             self.drain(id, "disabled");
             self.reconcile();
@@ -274,6 +283,7 @@ impl Host {
     }
     pub async fn tick(&mut self) {
         self.expire();
+        let mut checks = LaunchChecks::default();
         let keys: Vec<_> = self.slots.keys().cloned().collect();
         for id in &keys {
             let waiting = self.waiting_for_consumers(id);
@@ -292,7 +302,24 @@ impl Host {
                     continue;
                 }
                 if !self.catalog[id].satisfied(&self.catalog, &self.ready) {
+                    slot.checking = None;
                     continue;
+                }
+                // 仅在即将启动时检查，不让文件 I/O 阻塞其他模块的 RPC 和截止时间。
+                if !slot.approval.unbound() {
+                    let Some(check) = &mut slot.checking else {
+                        slot.checking = Some(checks.request(&self.paths[id], &slot.approval));
+                        continue;
+                    };
+                    match check.try_recv() {
+                        Err(oneshot::error::TryRecvError::Empty) => continue,
+                        Ok(true) => slot.checking = None,
+                        _ => {
+                            slot.checking = None;
+                            self.fail(id, invalid("package integrity verification failed"));
+                            continue;
+                        }
+                    }
                 }
                 match self.start(id) {
                     Ok(live) => {
@@ -336,6 +363,7 @@ impl Host {
                 self.reconcile();
             }
         }
+        checks.dispatch();
         tokio::task::yield_now().await;
     }
     pub async fn shutdown(&mut self) {

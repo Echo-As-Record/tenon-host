@@ -66,7 +66,7 @@ pub(super) fn load(root: &Path) -> io::Result<StateFile> {
 }
 
 fn copy_tree(source: &Path, target: &Path, depth: usize) -> io::Result<()> {
-    if depth > 64 || !source.symlink_metadata()?.is_dir() {
+    if depth > crate::integrity::MAX_DEPTH || !source.symlink_metadata()?.is_dir() {
         return Err(invalid("invalid package directory"));
     }
     fs::create_dir(target)?;
@@ -130,7 +130,11 @@ impl Drop for Stage {
         }
     }
 }
-pub(super) fn stage(root: &Path, source: &Path) -> io::Result<(PackageManifest, String, Stage)> {
+pub(super) fn stage(
+    root: &Path,
+    source: &Path,
+    approval: &Approval,
+) -> io::Result<(PackageManifest, String, Stage)> {
     let base = root.join("packages");
     if !source.symlink_metadata()?.is_dir() || base.starts_with(source.canonicalize()?) {
         return Err(invalid("invalid source directory"));
@@ -142,6 +146,7 @@ pub(super) fn stage(root: &Path, source: &Path) -> io::Result<(PackageManifest, 
     }
     let mut guard = Stage(Some(staging.clone()));
     copy_tree(source, &staging, 0)?;
+    approval.verify(&staging)?;
     let pkg = manifest(&staging)?;
     let parent = base.join(pkg.id().as_str());
     directory(&parent)?;
@@ -167,6 +172,20 @@ pub(super) fn location(root: &Path, id: &str, pkg: &Installed) -> io::Result<Pat
     let parent = root.join("packages").join(id);
     owned(&parent, true)?;
     Ok(parent.join(format!("{}-{}", pkg.version, pkg.token)))
+}
+
+/// 写入回收意图之前检查目标，避免已隔离的非目录在下次管理命令中阻塞整个运行根。
+/// 不会跟随悬空链接；程序已不存在则没有待清理的文件。
+pub(super) fn check_retirement(root: &Path, id: &str, pkg: &Installed) -> io::Result<()> {
+    let path = location(root, id, pkg)?;
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(meta) if meta.is_dir() => Ok(()),
+        _ => Err(invalid(
+            "unsafe retired package path; restore the directory first",
+        )),
+    }
 }
 
 fn remove_program(path: &Path) -> io::Result<()> {

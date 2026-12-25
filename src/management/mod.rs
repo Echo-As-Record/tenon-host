@@ -7,6 +7,7 @@ use crate::{
     discovery::{Catalog, Entry, Grants, blocked},
     host::Host,
     identity::{ModuleId, PackageId},
+    integrity::{Approval, fingerprint},
     manifest::{ModuleManifest, PackageManifest},
     version::SoftwareVersion,
 };
@@ -31,6 +32,8 @@ struct Policy {
 struct Installed {
     version: String,
     token: String,
+    #[serde(default, skip_serializing_if = "Approval::unbound")]
+    fingerprint: Approval,
     modules: BTreeMap<String, Policy>,
 }
 #[derive(Serialize, Deserialize)]
@@ -72,14 +75,43 @@ impl Policy {
         Ok(allowed)
     }
 }
+struct Deployment {
+    catalog: Catalog,
+    paths: Paths,
+    isolated: BTreeSet<String>,
+}
+
+impl Deployment {
+    fn require(&self, id: &ModuleId) -> io::Result<&Entry> {
+        self.catalog
+            .get(id)
+            .ok_or(invalid("module unavailable: check package integrity"))
+    }
+}
+
 impl StateFile {
-    fn deployment(&self, root: &Path) -> io::Result<(Catalog, Paths)> {
+    fn deployment(&self, root: &Path) -> io::Result<Deployment> {
+        let mut isolated = BTreeSet::new();
         let mut catalog = Catalog::new();
         let mut paths = Paths::new();
         for (id, pkg) in &self.active {
-            let dir = storage::location(root, id, pkg)?;
-            crate::deployment::owned(&dir, true)?;
-            let manifest = storage::manifest(&dir)?;
+            // 完整性失败只移除该包的运行资格，不从异常目录读取声明或推导授权。
+            let checked = (|| {
+                let dir = storage::location(root, id, pkg)?;
+                crate::deployment::owned(&dir, true)?;
+                pkg.fingerprint.verify(&dir)?;
+                let manifest = storage::manifest(&dir)?;
+                Ok::<_, io::Error>((dir, manifest))
+            })();
+            let (dir, manifest) = match checked {
+                Ok(pair) => pair,
+                Err(e) if !pkg.fingerprint.unbound() => {
+                    eprintln!("tenon: quarantined {id}: {e}");
+                    isolated.insert(id.clone());
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if manifest.id().as_str() != id
                 || manifest.version.to_string() != pkg.version
                 || manifest.modules().len() != pkg.modules.len()
@@ -103,7 +135,11 @@ impl StateFile {
                 );
             }
         }
-        Ok((catalog, paths))
+        Ok(Deployment {
+            catalog,
+            paths,
+            isolated,
+        })
     }
     fn change(&mut self, words: &[&str]) -> io::Result<ModuleId> {
         let name = *words.get(1).ok_or(invalid("missing module"))?;
@@ -156,9 +192,20 @@ fn protect(old: &Catalog, new: &Catalog) -> io::Result<()> {
 /// 管理员通过 inspect 审查声明。安装不授予任何能力。
 pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
     let base = root.path();
+    if let ["inspect", source] = args {
+        let path = Path::new(source);
+        let value = fingerprint(path)?;
+        describe(&storage::manifest(&path.canonicalize()?)?);
+        println!("fingerprint={value}");
+        return Ok(());
+    }
     let mut state = storage::load(base)?;
     storage::collect(base, &mut state)?;
-    let (old, paths) = state.deployment(base)?;
+    let Deployment {
+        catalog: old,
+        paths,
+        isolated,
+    } = state.deployment(base)?;
     if let Some(up) = &state.pending {
         let current = state
             .active
@@ -176,13 +223,28 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
         ["set-requires", name, source] => {
             state.set_requires(&root, name, Path::new(source))?;
         }
-        ["inspect", source] => {
-            let dir = Path::new(source).canonicalize()?;
-            describe(&storage::manifest(&dir)?);
+        ["pin", id, "--approve", "--expected-fingerprint", approved] => {
+            let pkg = state
+                .active
+                .get_mut(*id)
+                .ok_or(invalid("unknown package"))?;
+            if !pkg.fingerprint.unbound() {
+                return Err(invalid("already bound; use an approved upgrade"));
+            }
+            let approval = Approval::parse(approved)?;
+            approval.verify(&storage::location(base, id, pkg)?)?;
+            pkg.fingerprint = approval;
+            storage::save(base, &state)?;
         }
-        ["install", source, "--approve"] | ["upgrade", source, "--approve", "--compatible"] => {
+        ["install", source, "--approve", rest @ ..]
+        | ["upgrade", source, "--approve", "--compatible", rest @ ..] => {
             let upgrade = args[0] == "upgrade";
-            let (pkg, token, guard) = storage::stage(base, Path::new(source))?;
+            let approval = match rest {
+                [] => Approval::default(),
+                ["--expected-fingerprint", value] => Approval::parse(value)?,
+                _ => return Err(invalid("expected --expected-fingerprint VALUE")),
+            };
+            let (pkg, token, guard) = storage::stage(base, Path::new(source), &approval)?;
             describe(&pkg);
             let id = pkg.id().to_string();
             let prior = state.active.get(&id);
@@ -191,11 +253,20 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                     "install requires absent package, upgrade requires installed package",
                 ));
             }
+            if approval.unbound() && prior.is_some_and(|p| !p.fingerprint.unbound()) {
+                return Err(invalid("bound package requires --expected-fingerprint"));
+            }
+            let mut added = BTreeSet::new();
             let mut modules = BTreeMap::new();
             for m in pkg.modules() {
                 let mut policy = Policy::default();
                 if let Some(previous) = prior.and_then(|p| p.modules.get(m.id.as_str())) {
-                    let original = &old[&m.id].module;
+                    // 无法核对旧契约时，替换包必须从停用、无授权重新开始。
+                    let Some(original) = old.get(&m.id).map(|e| &e.module) else {
+                        root.check_data(m)?;
+                        modules.insert(m.id.to_string(), policy);
+                        continue;
+                    };
                     policy = previous.clone();
                     policy.provide.retain(|s| {
                         original
@@ -206,6 +277,8 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                     // 补充项若与新版声明冲突或模块取消许可，要求先显式清理，拒绝隐式转成包内授权。
                     let effective = policy.effective(m)?;
                     policy.retain_consume(original, &effective);
+                } else {
+                    added.insert(m.id.clone());
                 }
                 modules.insert(m.id.to_string(), policy);
             }
@@ -226,6 +299,7 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                 {
                     return Err(invalid("disable removed modules first"));
                 }
+                storage::check_retirement(base, &id, previous)?;
                 state.pending = Some(Upgrade {
                     package: id.clone(),
                     previous: previous.clone(),
@@ -236,33 +310,39 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                 Installed {
                     version: pkg.version.to_string(),
                     token,
+                    fingerprint: approval,
                     modules,
                 },
             );
-            let (new, locations) = state.deployment(base)?;
-            protect(&old, &new)?;
-            let waiting = blocked(&new);
+            let deployment = state.deployment(base)?;
+            let new = &deployment.catalog;
+            if deployment.isolated.contains(&id) {
+                return Err(invalid("staged package failed integrity check"));
+            }
+            protect(&old, new)?;
+            let waiting = blocked(new);
             for m in pkg.modules() {
                 if waiting.contains_key(&m.id) {
                     return Err(invalid("resolve pending dependencies before upgrading"));
                 }
-                if !old.contains_key(&m.id) {
+                if added.contains(&m.id) {
                     root.initialize_data(m)?;
                 }
-                requirements::preflight(&root, &new[&m.id].module, &locations[&m.id])?;
+                requirements::preflight(&root, &new[&m.id].module, &deployment.paths[&m.id])?;
             }
             // rename 已成功而 fsync 失败时也不能移除可能已经生效的程序。
             guard.keep();
             storage::save(base, &state)?;
             if upgrade {
-                return console::run(root, state, new, locations, true).await;
+                return console::run(root, state, deployment.catalog, deployment.paths, true).await;
             }
         }
         ["uninstall", id] | ["uninstall", id, "--cascade"] => {
             let removed = state.active.remove(*id).ok_or(invalid("unknown package"))?;
             if args.len() == 2 {
-                protect(&old, &state.deployment(base)?.0)?;
+                protect(&old, &state.deployment(base)?.catalog)?;
             }
+            storage::check_retirement(base, id, &removed)?;
             state.garbage.push((id.to_string(), removed));
             storage::save(base, &state)?;
             storage::collect(base, &mut state)?;
@@ -275,7 +355,18 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
         }
         ["status"] => {
             for (id, p) in &state.active {
-                println!("{id} {}", p.version);
+                let status = if isolated.contains(id) {
+                    "quarantined"
+                } else if p.fingerprint.unbound() {
+                    "unbound"
+                } else {
+                    "verified"
+                };
+                println!(
+                    "{id} {} integrity={status} fingerprint={}",
+                    p.version,
+                    p.fingerprint.label()
+                );
             }
             if let Some(u) = &state.pending {
                 println!("verifying {} from {}", u.package, u.previous.version);
@@ -293,12 +384,17 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
         }
         _ => {
             let id = state.change(args)?;
-            let (new, locations) = state.deployment(base)?;
+            let deployment = state.deployment(base)?;
+            // 隔离期间仍允许收紧现有策略；不得授权或启动未核对的程序。
+            if !deployment.catalog.contains_key(&id) && matches!(args[0], "disable" | "revoke") {
+                return storage::save(base, &state);
+            }
+            let entry = deployment.require(&id)?;
             if args[0] == "disable" && args.len() == 2 {
-                protect(&old, &new)?;
+                protect(&old, &deployment.catalog)?;
             }
             if args[0] == "enable" {
-                requirements::preflight(&root, &new[&id].module, &locations[&id])?;
+                requirements::preflight(&root, &entry.module, &deployment.paths[&id])?;
             }
             storage::save(base, &state)?;
         }
