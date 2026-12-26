@@ -82,3 +82,9 @@
 ## T1–T3 · 服务发现与交付边界（评审草案）
 
 见[服务提供者元信息与软件包交付边界](provider-metadata-and-package-integrity.md)。T1 只扩充获准消费者的绑定快照；T2 增加[可选整包指纹](../architecture/management.md#可选整包指纹)和按包隔离，T3 移除模块扩展表，保留[已有安装的迁移路径](../architecture/management.md#退出旧扩展表)。
+
+## P1 · 本地源码包交付（设计已确认）
+
+- **交付范围**：用可选的 [`package.files`](../architecture/model.md#本地目录的交付范围) 从工作树选择成品，避免把开发文件一并安装。选择只发生在交付时，不能用它从[落盘校验](../architecture/management.md#可选整包指纹)中隐藏多余文件。
+- **替换程序**：版本号既不能证明内容一致，也不能证明数据兼容。[升级](../architecture/management.md#安装升级与恢复)不要求版本递增，同版和降版仍走原有审批及恢复流程。
+- **启动环境**：为入口提前提供[模块缓存目录](../developer/configuration.md#资源与持久化)，让模块自行准备运行环境，不引入包级缓存或安装钩子。后续工作见[源码交付路线](../roadmap.md#源码交付)。
