@@ -50,7 +50,7 @@ impl Selection {
         Ok(root)
     }
 
-    fn includes(&self, path: &Path) -> bool {
+    pub(crate) fn includes(&self, path: &Path) -> bool {
         let mut node = self;
         for part in path.strip_prefix(".").unwrap_or(path).iter() {
             if node.recursive {

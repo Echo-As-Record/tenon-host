@@ -2,7 +2,7 @@
 use crate::deployment::{Launch, invalid};
 use serde_json::{Value, json};
 use std::{io, process::Stdio, time::Duration};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout_at};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -98,9 +98,22 @@ pub struct Peer {
 
 impl Peer {
     pub fn spawn(launch: Launch) -> io::Result<Self> {
-        Self::spawn_with_write_timeout(launch, Duration::from_secs(10))
+        Self::spawn_with_init_deadline(launch, None)
+    }
+    pub(crate) fn spawn_with_init_deadline(
+        launch: Launch,
+        deadline: Option<Instant>,
+    ) -> io::Result<Self> {
+        Self::spawn_timed(launch, Duration::from_secs(10), deadline)
     }
     pub fn spawn_with_write_timeout(launch: Launch, write_timeout: Duration) -> io::Result<Self> {
+        Self::spawn_timed(launch, write_timeout, None)
+    }
+    fn spawn_timed(
+        launch: Launch,
+        write_timeout: Duration,
+        mut init_deadline: Option<Instant>,
+    ) -> io::Result<Self> {
         if launch.context()["protocol"] != "1.0" {
             return Err(invalid("unsupported protocol"));
         }
@@ -183,7 +196,11 @@ impl Peer {
                         }
                     }
                 };
-                let error = match timeout(write_timeout, output.write_all(&bytes)).await {
+                // 初始化始终最先入队；只有这一帧可使用显式启动预算的剩余时间。
+                let end = init_deadline
+                    .take()
+                    .unwrap_or_else(|| Instant::now() + write_timeout);
+                let error = match timeout_at(end, output.write_all(&bytes)).await {
                     Ok(Ok(())) => continue,
                     Ok(Err(e)) => e,
                     Err(_) => io::Error::new(io::ErrorKind::TimedOut, "RPC frame write timed out"),
@@ -251,5 +268,57 @@ impl Drop for Peer {
         for task in &self.tasks {
             task.abort()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{deployment::Root, manifest::PackageManifest};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[tokio::test]
+    async fn only_initialize_uses_the_extended_write_deadline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let worker = tmp.path().join("worker");
+        fs::write(
+            &worker,
+            r#"#!/usr/bin/python3
+import json,time
+time.sleep(.3)
+assert json.loads(input())['method']=='tenon.initialize'
+print('{"jsonrpc":"2.0","id":1,"result":{}}',flush=True)
+time.sleep(30)
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(worker, fs::Permissions::from_mode(0o700)).unwrap();
+        let pkg: PackageManifest = include_str!("../tests/fixtures/minimal/package.toml")
+            .parse()
+            .unwrap();
+        let module = &pkg.modules()[0];
+        let root = Root::open(tmp.path()).unwrap();
+        root.initialize_data(module).unwrap();
+        let mut launch = root.prepare(module, tmp.path()).unwrap();
+        // 两帧均大于管道容量；入口准备期间不读首帧，随后不再读普通帧。
+        launch.params["config"]["text"] = json!("x".repeat(900_000));
+        let mut peer = Peer::spawn_timed(
+            launch,
+            Duration::from_millis(100),
+            Some(Instant::now() + Duration::from_secs(10)),
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            assert_eq!(peer.incoming.recv().await.unwrap().unwrap()["id"], 1);
+            peer.send(&json!({"jsonrpc":"2.0","id":2,"result":"x".repeat(900_000)}))
+                .unwrap();
+            assert_eq!(
+                peer.incoming.recv().await.unwrap().unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+        })
+        .await
+        .unwrap();
+        peer.child.kill().await.unwrap();
     }
 }

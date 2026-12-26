@@ -60,7 +60,10 @@ impl Host {
         paths: BTreeMap<ModuleId, PathBuf>,
     ) -> io::Result<Self> {
         if catalog.iter().any(|(id, e)| {
-            id != &e.module.id || !paths.contains_key(id) || e.module.protocol.to_string() != "1.0"
+            id != &e.module.id
+                || !paths.contains_key(id)
+                || e.module.protocol.to_string() != "1.0"
+                || e.module.check_startup_timeout().is_err()
         }) {
             return Err(invalid("invalid deployment"));
         }
@@ -248,14 +251,21 @@ impl Host {
             }
         }
     }
+    pub(crate) fn startup_budget(&self, id: &ModuleId) -> Duration {
+        self.catalog[id]
+            .module
+            .startup_timeout_ms
+            .map_or(self.startup, Duration::from_millis)
+    }
     fn start(&self, id: &ModuleId) -> io::Result<Live> {
         let e = &self.catalog[id];
+        let deadline = Instant::now() + self.startup_budget(id);
         let mut l = self.root.prepare(&e.module, &self.paths[id])?;
         let mut view = View::new(l.params["instance"].as_str().unwrap());
         view.refresh(e, &self.catalog, &self.ready)?;
         l.params["dependencies"] = view.initial(e)?;
         Ok(Live {
-            process: Instance::start(l, self.startup)?,
+            process: Instance::start_until(l, deadline, e.module.startup_timeout_ms.is_some())?,
             view,
             drain: None,
             wait_for: Default::default(),

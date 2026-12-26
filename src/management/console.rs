@@ -95,21 +95,21 @@ fn control(host: &mut Host, root: &Path, state: &mut StateFile, line: &str) -> i
 
 // 允许依赖链分批就绪。每个相关模块只有首次 Ready 能为下一层争取启动时间。
 struct Verification {
-    seen: BTreeSet<ModuleId>,
-    interval: Duration,
+    remaining: BTreeMap<ModuleId, Duration>,
     end: Instant,
 }
 impl Verification {
-    fn new(interval: Duration, now: Instant) -> Self {
+    fn new(remaining: BTreeMap<ModuleId, Duration>, now: Instant) -> Self {
+        let interval = remaining.values().copied().max().unwrap_or_default();
         Self {
-            seen: BTreeSet::new(),
-            interval,
+            remaining,
             end: now + interval,
         }
     }
     fn observe(&mut self, id: &ModuleId, now: Instant) {
-        if self.seen.insert(id.clone()) {
-            self.end = now + self.interval;
+        if let Some(last) = self.remaining.remove(id) {
+            // 下一层可能并行启动；已就绪的慢模块不再放宽后续窗口。
+            self.end = now + self.remaining.values().copied().max().unwrap_or(last);
         }
     }
 }
@@ -124,7 +124,11 @@ async fn verify(
     if state.pending.is_none() {
         return Ok(());
     }
-    let mut progress = Verification::new(host.startup, Instant::now());
+    let budgets = selected
+        .iter()
+        .map(|id| (id.clone(), host.startup_budget(id)))
+        .collect();
+    let mut progress = Verification::new(budgets, Instant::now());
     loop {
         host.tick().await;
         if targets.iter().all(|id| host.state(id) == State::Ready) {
@@ -264,14 +268,41 @@ mod tests {
     #[test]
     fn chain_progress_is_bounded_and_not_renewed_by_restarting_one_module() {
         let start = Instant::now();
-        let mut progress = Verification::new(Duration::from_secs(30), start);
-        let provider = "demo.pkg.provider".parse().unwrap();
-        let consumer = "demo.pkg.consumer".parse().unwrap();
+        let provider: ModuleId = "demo.pkg.provider".parse().unwrap();
+        let consumer: ModuleId = "demo.pkg.consumer".parse().unwrap();
+        let interval = Duration::from_secs(30);
+        let mut progress = Verification::new(
+            BTreeMap::from([(provider.clone(), interval), (consumer.clone(), interval)]),
+            start,
+        );
         progress.observe(&provider, start + Duration::from_secs(20));
         assert!(start + Duration::from_secs(40) < progress.end);
         progress.observe(&provider, start + Duration::from_secs(39));
         assert_eq!(progress.end, start + Duration::from_secs(50));
         progress.observe(&consumer, start + Duration::from_secs(40));
         assert_eq!(progress.end, start + Duration::from_secs(70));
+    }
+
+    #[test]
+    fn verification_allows_slow_dependencies_and_the_next_startup_window() {
+        let start = Instant::now();
+        let slow: ModuleId = "demo.pkg.slow".parse().unwrap();
+        let fast: ModuleId = "demo.pkg.fast".parse().unwrap();
+        let target: ModuleId = "demo.pkg.target".parse().unwrap();
+        let mut progress = Verification::new(
+            BTreeMap::from([
+                (fast.clone(), Duration::from_secs(30)),
+                (slow.clone(), Duration::from_secs(300)),
+                (target, Duration::from_secs(30)),
+            ]),
+            start,
+        );
+        assert_eq!(progress.end, start + Duration::from_secs(300));
+        progress.observe(&fast, start + Duration::from_secs(20));
+        assert_eq!(progress.end, start + Duration::from_secs(320));
+        progress.observe(&slow, start + Duration::from_secs(315));
+        assert_eq!(progress.end, start + Duration::from_secs(345));
+        progress.observe(&slow, start + Duration::from_secs(340));
+        assert_eq!(progress.end, start + Duration::from_secs(345));
     }
 }

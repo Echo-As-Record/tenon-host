@@ -15,6 +15,7 @@ fn module(id: &str) -> ModuleManifest {
         description: None,
         protocol: "1.0".parse().unwrap(),
         command: command(&["./bin/calculator"]).unwrap(),
+        startup_timeout_ms: None,
         provides: Default::default(),
         requires: vec![],
         allow_additional_requires: false,
@@ -107,6 +108,18 @@ fn format_is_independent_of_package_and_module_versions() {
     assert_eq!(pkg.id().as_str(), "demo.calculator");
     assert_eq!(pkg.version.to_string(), "1.1.0");
     assert_eq!(pkg.modules()[0].version.to_string(), "2.0.1");
+}
+
+#[test]
+fn constructed_modules_cannot_bypass_startup_timeout_limits() {
+    for ms in [999, 600_001, u64::MAX] {
+        let mut m = module("demo.calculator.worker");
+        m.startup_timeout_ms = Some(ms);
+        assert_eq!(
+            package(1, vec![m.clone()]),
+            Err(ManifestError::InvalidStartupTimeout(m.id))
+        );
+    }
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! 仅供系统 CLI 使用。管理记录不进入模块协议。
 mod console;
+mod git;
 mod requirements;
 mod storage;
 use crate::{
@@ -32,6 +33,8 @@ struct Policy {
 struct Installed {
     version: String,
     token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git: Option<git::Source>,
     #[serde(default, skip_serializing_if = "Approval::unbound")]
     fingerprint: Approval,
     modules: BTreeMap<String, Policy>,
@@ -97,6 +100,9 @@ impl StateFile {
         let mut catalog = Catalog::new();
         let mut paths = Paths::new();
         for (id, pkg) in &self.active {
+            if let Some(source) = &pkg.git {
+                source.validate()?;
+            }
             // 完整性失败只移除该包的运行资格，不从异常目录读取声明或推导授权。
             let checked = (|| {
                 let dir = storage::location(root, id, pkg)?;
@@ -195,12 +201,64 @@ fn protect(old: &Catalog, new: &Catalog) -> io::Result<()> {
     Ok(())
 }
 
+enum Input<'a> {
+    Directory(&'a Path),
+    Git(&'a str, &'a str),
+}
+
+impl<'a> Input<'a> {
+    fn parse(args: &'a [&'a str]) -> io::Result<(Self, &'a [&'a str])> {
+        match args {
+            ["--git", url, "--ref", name, rest @ ..] => Ok((Self::Git(url, name), rest)),
+            ["--git", url, rest @ ..] => Ok((Self::Git(url, "HEAD"), rest)),
+            [path, rest @ ..] if !path.starts_with("--") => {
+                Ok((Self::Directory(Path::new(path)), rest))
+            }
+            _ => Err(invalid("expected DIR or --git URL [--ref REF]")),
+        }
+    }
+
+    async fn fetch(self, root: &Path) -> io::Result<Snapshot<'a>> {
+        match self {
+            Self::Directory(dir) => Ok(Snapshot::Directory(dir)),
+            Self::Git(url, name) => Ok(Snapshot::Git(git::fetch(root, url, name).await?)),
+        }
+    }
+}
+
+enum Snapshot<'a> {
+    Directory(&'a Path),
+    Git(git::Snapshot),
+}
+impl Snapshot<'_> {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Directory(dir) => dir,
+            Self::Git(s) => &s.directory,
+        }
+    }
+    fn origin(&self) -> Option<&git::Source> {
+        match self {
+            Self::Directory(_) => None,
+            Self::Git(s) => Some(&s.source),
+        }
+    }
+}
+
 /// 管理员通过 inspect 审查声明。安装不授予任何能力。
 pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
     let base = root.path();
-    if let ["inspect", source] = args {
-        let (pkg, value) = storage::inspect(Path::new(source))?;
+    if let ["inspect", args @ ..] = args {
+        let (source, rest) = Input::parse(args)?;
+        if !rest.is_empty() {
+            return Err(invalid("unexpected inspect arguments"));
+        }
+        let snapshot = source.fetch(base).await?;
+        let (pkg, value) = storage::inspect(snapshot.path())?;
         describe(&pkg);
+        if let Some(git) = snapshot.origin() {
+            git.describe();
+        }
         println!("fingerprint={value}");
         return Ok(());
     }
@@ -242,15 +300,25 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
             pkg.fingerprint = approval;
             storage::save(base, &state)?;
         }
-        ["install", source, "--approve", rest @ ..]
-        | ["upgrade", source, "--approve", "--compatible", rest @ ..] => {
-            let upgrade = args[0] == "upgrade";
+        [action @ ("install" | "upgrade"), args @ ..] => {
+            let upgrade = *action == "upgrade";
+            let (source, rest) = Input::parse(args)?;
+            let rest = match (upgrade, rest) {
+                (false, ["--approve", r @ ..]) | (true, ["--approve", "--compatible", r @ ..]) => r,
+                _ => return Err(invalid("expected --approve and, for upgrade, --compatible")),
+            };
             let approval = match rest {
                 [] => Approval::default(),
                 ["--expected-fingerprint", value] => Approval::parse(value)?,
                 _ => return Err(invalid("expected --expected-fingerprint VALUE")),
             };
-            let (pkg, token, guard) = storage::stage(base, Path::new(source), &approval)?;
+            if matches!(source, Input::Git(..)) && approval.unbound() {
+                return Err(invalid("Git delivery requires --expected-fingerprint"));
+            }
+            let snapshot = source.fetch(base).await?;
+            let (pkg, token, guard) = storage::stage(base, snapshot.path(), &approval)?;
+            let git = snapshot.origin().cloned();
+            drop(snapshot);
             describe(&pkg);
             let id = pkg.id().to_string();
             let prior = state.active.get(&id);
@@ -309,6 +377,7 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                     version: pkg.version.to_string(),
                     token,
                     fingerprint: approval,
+                    git,
                     modules,
                 },
             );
@@ -365,6 +434,9 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                     p.version,
                     p.fingerprint.label()
                 );
+                if let Some(source) = &p.git {
+                    source.describe();
+                }
                 if legacy.contains(id) {
                     println!("{id} legacy_extensions=true");
                 }

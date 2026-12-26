@@ -20,6 +20,31 @@ fn directory_and_text_have_the_same_static_result() {
 }
 
 #[test]
+fn startup_timeout_is_an_optional_bounded_integer_per_module() {
+    let parse =
+        |value: &str| format!("{MINIMAL}startup_timeout_ms = {value}").parse::<PackageManifest>();
+    assert_eq!(
+        MINIMAL.parse::<PackageManifest>().unwrap().modules()[0].startup_timeout_ms,
+        None
+    );
+    for ms in [1000, 300_000, 600_000] {
+        assert_eq!(
+            parse(&ms.to_string()).unwrap().modules()[0].startup_timeout_ms,
+            Some(ms)
+        );
+    }
+    for bad in [
+        "-1", "0", "999", "600001", "'300000'", "300000.0", "true", "[]", "{}",
+    ] {
+        let error = parse(bad).unwrap_err();
+        assert!(
+            error.to_string().contains("modules[0].startup_timeout_ms"),
+            "{bad}: {error}"
+        );
+    }
+}
+
+#[test]
 fn delivery_paths_are_explicit_relative_names_not_patterns() {
     let parse = |list: &str| {
         MINIMAL

@@ -76,12 +76,21 @@ fn signal(group: i32, sig: i32) -> io::Result<()> {
 
 impl Instance {
     pub fn start(launch: Launch, budget: Duration) -> io::Result<Self> {
+        Self::start_until(launch, Instant::now() + budget, false)
+    }
+    pub(crate) fn start_until(
+        launch: Launch,
+        deadline: Instant,
+        extend_init_write: bool,
+    ) -> io::Result<Self> {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         // SAFETY: 仅设置本进程的 Linux 子进程接管标志。
         if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let deadline = Instant::now() + budget;
-        let peer = Peer::spawn(launch)?;
+        let peer = Peer::spawn_with_init_deadline(launch, extend_init_write.then_some(deadline))?;
         let group = peer.child.id().ok_or(invalid("missing pid"))? as i32;
         Ok(Self {
             peer,

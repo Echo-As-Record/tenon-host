@@ -1,6 +1,6 @@
 # 交付与升级
 
-Tenon 安装的是一个本地目录包，按模块启用和授权。这里说明作者交付什么、管理员怎样核对，以及日后更新时如何保护数据。第一次操作可先在新目录中完成[计算器实战](services.md)。
+Tenon 从本地目录或指定的 Git 提交安装软件包，按模块启用和授权。这里说明作者交付什么、管理员怎样核对，以及日后更新时如何保护数据。第一次操作可先在新目录中完成[计算器实战](services.md)。
 
 ## 准备成品
 
@@ -9,6 +9,22 @@ Tenon 安装的是一个本地目录包，按模块启用和授权。这里说�
 实际入口须是包内可执行的普通文件。脚本要有可用的解释器，作者需说明操作系统、运行时和硬件要求。宿主安装时不执行包内代码，不提供 `prepare` 钩子，也不代为安装依赖。入口在启动时可使用[模块自己的缓存目录](configuration.md#资源与持久化)。
 
 使用普通用户和可信的 Linux 本地文件系统，运行根与源目录分开。同一运行根一次只能由一个宿主管理，同一包只有一份程序生效。
+
+## 从 Git 安装
+
+`--git` 后接 `https://`、`ssh://git@host/path`、本地仓库目录或 `file:///绝对路径`，不是网页的 `tree` 链接。本地目录不加 `--git` 时读取当前文件，加上后只读已提交内容。需要系统 Git，可用 SSH Agent 和预先信任的主机密钥。不要把密码、令牌放入 URL。没有凭据提示，不读用户 Git URL 重写或凭据助手，可显式传递 HTTPS 代理环境变量。
+
+```bash
+tenon --root "$ROOT" inspect --git "$URL" --ref dev
+# 独立核对提交、实际文件、代码来源和服务权限，手动输入批准的整包指纹。
+read -r -p '批准的 sha256-v1 指纹：' FP
+tenon --root "$ROOT" install --git "$URL" --ref dev --approve --expected-fingerprint "${FP:?}"
+tenon --root "$ROOT" status
+```
+
+`--ref` 省略时使用远端 `HEAD`，也可指定分支、标签或完整的 40 位提交号。分支与标签同名时明确写 `refs/heads/dev` 或 `refs/tags/dev`。需要固定源码而不只是交付字节时，安装时指定检查所得的完整提交号。Git 安装和显式 `upgrade --git URL [--ref REF]` 均强制核对指纹，后者仍须加 `--approve --compatible`。安装不启用模块，启用和授权方式与目录包相同。
+
+Git 仓库根须直接提供清单和可执行入口；按 `files` 选择 Git 原始文件，不检出 `.git`、不执行源码提供的安装逻辑、不展开子模块或 LFS。选中链接或子模块将失败。程序运行不依赖原仓库继续可用。请先看[来源记录与信任边界](../architecture/management.md#git-来源与快照)。
 
 ## 分清检查、批准和启用
 
@@ -20,7 +36,7 @@ Tenon 安装的是一个本地目录包，按模块启用和授权。这里说�
 | `enable MODULE` | 希望模块运行 | 依赖已满足、进程已就绪 |
 | `run` 后输入 `status` | 当前模块状态、故障及上次关机结果 | 业务调用已经成功 |
 
-表中省略 `tenon --root ROOT`。`MODULE` 是三段完整身份，`SERVICE` 是两段服务名。先独立核对来源、文件范围和权限，再使用 `inspect` 输出中 `fingerprint=` 后的完整值。只给 `--approve` 不会绑定内容。固定指纹不能证明发布者身份，也不覆盖外部解释器、运行配置或包外模型。
+表中省略 `tenon --root ROOT`。`MODULE` 是三段完整身份，`SERVICE` 是两段服务名。先独立核对来源、文件范围和权限，再使用 `inspect` 输出中 `fingerprint=` 后的完整值。本地目录只给 `--approve` 不会绑定内容。固定指纹不能证明发布者身份，也不覆盖外部解释器、运行配置或包外模型。
 
 宿主运行时在原终端逐行输入 `status`、`enable`、`disable`、`grant`、`revoke` 或 `stop`。撤权与授权参数相同，只把 `grant` 换成 `revoke`。默认拒绝破坏必要依赖的停用；明确接受影响时使用 `disable MODULE --cascade`。停用和撤权的后果见[生命周期](../architecture/runtime.md)。不要把模块输出接到管理标准输入。
 

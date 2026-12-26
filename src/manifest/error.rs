@@ -15,6 +15,7 @@ pub enum ManifestError {
     },
     MissingProgram,
     InvalidProgram,
+    InvalidStartupTimeout(ModuleId),
     /// 在 command 数组中的下标，程序入口为 0。
     NulInCommand {
         index: usize,
@@ -31,6 +32,12 @@ impl fmt::Display for ManifestError {
             Self::AdditionalRequiresDenied(id) => write!(f, "模块 {id} 不允许部署补充依赖"),
             Self::DuplicateRequirement { module, service } => {
                 write!(f, "模块 {module} 重复声明对 {service} 的依赖")
+            }
+            Self::InvalidStartupTimeout(id) => {
+                write!(
+                    f,
+                    "模块 {id} 的 startup_timeout_ms 应为 1000 至 600000 的整数"
+                )
             }
             Self::MissingProgram => f.write_str("command 缺少程序入口"),
             Self::InvalidProgram => {
