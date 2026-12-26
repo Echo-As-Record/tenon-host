@@ -12,6 +12,8 @@ cargo run --locked -- --version
 
 预期输出为 `tenon 0.1.0`。初期平台是 Linux，使用 Rust 2024；工具链、检查命令与贡献流程见[宿主贡献指南](CONTRIBUTING.md)。本项目采用 [Apache-2.0](LICENSE)。
 
+用 [`outdated` 检查来源、`upgrade --tracked` 手动替换](docs/developer/delivery.md#检查来源与主动替换)；不自动应用远端变更。
+
 **[P1 本地源码包交付](docs/roadmap.md#源码交付)**：可用清单的 [`files`](docs/architecture/model.md#本地目录的交付范围) 从本地目录选出交付内容。同版替换和降版也用 `upgrade`。模块入口可在初始化前通过 [`TENON_MODULE_CACHE`](docs/developer/configuration.md#资源与持久化) 取得自己的缓存路径。
 
 管理员可选择[绑定受审成品的整包指纹](docs/architecture/management.md#可选整包指纹)。旧安装不会自动获得校验保障。绑定后，实际安装内容与审批不符会被拒绝，已安装的异常包将被隔离。

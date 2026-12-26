@@ -139,6 +139,10 @@ impl Source {
         }
         Ok(())
     }
+    pub fn input(&self) -> super::Input<'_> {
+        super::Input::Git(&self.url, &self.reference)
+    }
+
     pub fn describe(&self) {
         println!(
             "git={:?} ref={:?} commit={}",

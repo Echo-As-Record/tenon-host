@@ -213,3 +213,160 @@ fn unsafe_locations_and_refs_are_never_stored_or_echoed() {
     }
     assert!(lab.cli(&["status"], true).is_empty());
 }
+
+fn tracked(fp: &str) -> [&str; 7] {
+    [
+        "upgrade",
+        "--tracked",
+        "demo.demo",
+        "--approve",
+        "--compatible",
+        "--expected-fingerprint",
+        fp,
+    ]
+}
+
+#[test]
+fn tracked_update_checks_delivery_not_version_or_commit_order() {
+    let lab = Lab::new();
+    let original = lab.inspect("dev");
+    lab.cli(
+        &[
+            "install",
+            "--git",
+            lab.url(),
+            "--ref",
+            "dev",
+            "--approve",
+            "--expected-fingerprint",
+            &original,
+        ],
+        true,
+    );
+    let state = lab.root.join("state/deployment.json");
+    let initial = fs::read(&state).unwrap();
+    let old = lab.program();
+    fs::write(lab.repo.join("README.md"), "docs").unwrap();
+    let doc = lab.commit();
+    let out = lab.cli(&["outdated"], true);
+    assert!(out.contains("demo.demo unchanged") && out.contains(&doc));
+    assert!(lab.cli(&tracked(&original), true).contains("unchanged"));
+    assert_eq!(lab.program(), old);
+    assert_eq!(fs::read(&state).unwrap(), initial);
+    fs::write(lab.repo.join("assets/你好"), "new").unwrap();
+    let commit = lab.commit();
+    let updated = lab.inspect("dev");
+    let out = lab.cli(&["outdated", "demo.demo"], true);
+    assert!(out.contains("demo.demo changed") && out.contains(&updated));
+    lab.cli(&tracked(&original), false);
+    lab.cli(
+        &[
+            "upgrade",
+            "--tracked",
+            "demo.demo",
+            "--approve",
+            "--compatible",
+        ],
+        false,
+    );
+    lab.cli(
+        &[
+            "upgrade",
+            "--tracked",
+            "demo.demo",
+            "--approve",
+            "--expected-fingerprint",
+            &updated,
+        ],
+        false,
+    );
+    assert_eq!(fs::read(&state).unwrap(), initial);
+    lab.cli(&tracked(&updated), true);
+    assert_eq!(fs::read(lab.program().join("assets/你好")).unwrap(), b"new");
+    assert!(!old.exists());
+    assert!(lab.cli(&["status"], true).contains(&commit));
+    let before = fs::read(&state).unwrap();
+    lab.write("other", "1.0.0", "['worker']");
+    lab.commit();
+    let other = lab.inspect("dev");
+    lab.cli(&["outdated"], false);
+    lab.cli(&tracked(&other), false);
+    assert_eq!(fs::read(&state).unwrap(), before);
+    assert!(!lab.root.join("packages/demo.other").exists());
+    lab.uninstall();
+}
+
+#[test]
+fn local_source_is_rechecked_and_legacy_records_do_not_guess_a_source() {
+    let lab = Lab::new();
+    let path = lab.url();
+    lab.cli(&["outdated"], true);
+    assert!(!lab.root.join("state/deployment.json").exists());
+    lab.cli(&["install", path, "--approve"], true);
+    assert!(lab.cli(&["outdated"], true).contains("unchanged"));
+    lab.write("demo", "0.5.0", "['worker']");
+    let new = lab.cli(&["inspect", path], true);
+    let fp = new
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("fingerprint=")
+        .unwrap();
+    assert!(lab.cli(&["outdated"], true).contains("candidate=0.5.0"));
+    lab.cli(&tracked(fp), true);
+    assert!(
+        lab.cli(&["status"], true)
+            .contains("0.5.0 integrity=verified")
+    );
+    let state = lab.root.join("state/deployment.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    assert!(
+        saved["active"]["demo.demo"]
+            .as_object_mut()
+            .unwrap()
+            .remove("directory")
+            .is_some()
+    );
+    fs::write(&state, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(lab.cli(&["outdated"], true).contains("untracked"));
+    lab.cli(&tracked(fp), false);
+    lab.uninstall();
+}
+
+#[test]
+fn explicit_git_replacement_tracks_the_new_source_and_keeps_a_pinned_commit() {
+    let lab = Lab::new();
+    let old = lab.git(&["rev-parse", "HEAD"]);
+    let fp = lab.inspect(&old);
+    lab.cli(&["install", lab.url(), "--approve"], true);
+    lab.cli(
+        &[
+            "upgrade",
+            "--git",
+            lab.url(),
+            "--ref",
+            &old,
+            "--approve",
+            "--compatible",
+            "--expected-fingerprint",
+            &fp,
+        ],
+        true,
+    );
+    lab.write("demo", "1.1.0", "['worker']");
+    lab.commit();
+    assert!(lab.cli(&["outdated"], true).contains("unchanged"));
+    let prior = lab.cli(&["status"], true);
+    assert!(prior.contains(&old));
+    let target = lab._tmp.path().join("moved-git");
+    assert!(
+        lab.repo.canonicalize().unwrap() == lab.repo
+            && !target.exists()
+            && target.parent() == lab.repo.parent()
+    );
+    fs::rename(&lab.repo, target).unwrap();
+    lab.cli(&["outdated"], false);
+    lab.cli(&tracked(&fp), false);
+    assert_eq!(prior, lab.cli(&["status"], true));
+    lab.uninstall();
+}
