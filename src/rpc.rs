@@ -107,14 +107,13 @@ impl Peer {
         let init = encode(
             &json!({"jsonrpc":"2.0","method":"tenon.initialize","params":launch.context(),"id":1}),
         )?;
-        let mut cmd = Command::from({
-            let mut c = std::process::Command::new(launch.command.get_program());
-            c.args(launch.command.get_args())
-                .current_dir(launch.command.get_current_dir().unwrap())
-                .env_clear();
-            c
-        });
-        cmd.stdin(Stdio::piped())
+        let prepared = launch.command();
+        let mut cmd = Command::new(prepared.get_program());
+        cmd.args(prepared.get_args())
+            .current_dir(prepared.get_current_dir().unwrap())
+            .env_clear()
+            .envs(prepared.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)

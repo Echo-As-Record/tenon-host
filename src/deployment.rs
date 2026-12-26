@@ -151,7 +151,8 @@ impl Root {
         command
             .current_dir(&package)
             .args(module.command.args())
-            .env_clear();
+            .env_clear()
+            .env("TENON_MODULE_CACHE", &cache);
         let params = json!({"protocol":module.protocol.to_string(),"module":{"id":id,"version":module.version.to_string()},
  "instance":instance,"config":config,"resources":{"package":package,"data":data,"cache":cache,"runtime":runtime},"dependencies":[]});
         Ok(Launch {
@@ -163,7 +164,7 @@ impl Root {
 }
 
 pub struct Launch {
-    pub(crate) command: Command,
+    command: Command,
     pub(crate) params: Value,
     runtime: PathBuf,
 }
