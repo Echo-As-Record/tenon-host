@@ -99,6 +99,7 @@ impl PackageManifest {
         let version = required(&mut package, "package", "version")?;
         let name = display_text(&mut package, "package", "name")?;
         let description = display_text(&mut package, "package", "description")?;
+        let files = package.remove("files").map(delivery_paths).transpose()?;
         finish(package, "package.")?;
 
         let mut legacy = false;
@@ -121,10 +122,35 @@ impl PackageManifest {
             .collect::<Result<_, _>>()?;
         let mut manifest =
             Self::new(format, id, version, modules).map_err(|e| invalid("modules", e))?;
+        manifest.files = files;
         manifest.name = name;
         manifest.description = description;
         Ok((manifest, legacy))
     }
+}
+
+// 字面路径，不让 Path 的自动规范化掩盖空分量或越界路径。
+fn delivery_paths(value: Value) -> Result<Vec<String>, LoadError> {
+    let paths = strings(value, "package.files")?;
+    if paths.is_empty() {
+        return Err(field("package.files", "交付路径不能为空"));
+    }
+    for (i, path) in paths.iter().enumerate() {
+        let relative = path.strip_suffix('/').unwrap_or(path);
+        if relative.starts_with('!')
+            || relative.contains(['\0', '\\', '*', '?', '[', ']'])
+            || relative
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+            || matches!(relative.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..])
+        {
+            return Err(field(
+                &format!("package.files[{i}]"),
+                "应为包内相对文件或目录路径",
+            ));
+        }
+    }
+    Ok(paths)
 }
 
 // 沿用原格式的名称和表校验。只丢弃内存中的旧字段，不重写程序或放宽其他字段。

@@ -23,6 +23,7 @@ manifest_version = 1
 namespace = "demo"
 id = "calc"
 version = "0.1.0"
+files = ["engine.py", "client.py", "tenon_sdk.py", "LICENSE"]
 
 [[modules]]
 id = "engine"

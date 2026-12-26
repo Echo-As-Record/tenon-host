@@ -56,7 +56,7 @@ Service 与 Tenon Protocol 的 `MAJOR.MINOR` 共用语法，不共用兼容规�
 | 位置 | 必填 | 可选 |
 |---|---|---|
 | 顶层 | `manifest_version`、`package` 表、非空 `modules` 表数组 | 无 |
-| `package` | `namespace`、`id`、`version` | `name`、`description` |
+| `package` | `namespace`、`id`、`version` | `name`、`description`、[`files`](#本地目录的交付范围) |
 | 每个模块 | `id`、`version`、`protocol`、`command` | `name`、`description`、`provides`、`requires`、`allow_additional_requires` |
 | 每项 `requires` | `service`、`version` | `optional`，布尔值，默认 `false` |
 
@@ -66,6 +66,16 @@ Service 与 Tenon Protocol 的 `MAJOR.MINOR` 共用语法，不共用兼容规�
 - `provides` 是从完整服务 ID 到非空版本数组的表。`requires` 是依赖表数组，每个模块对同一服务至多声明一次，不因主版本或可选性不同而放宽。两者省略均为空；包外提供者缺席不影响描述本身的合法性。
 - `allow_additional_requires` 为布尔值，缺省 `false`。只有显式 `true` 的模块可以接受[部署补充依赖](management.md#部署补充依赖)。补充项不改写包描述、不指定提供者、不增加任何必要依赖或授权。模块仍需以自己的业务规则检查可接受的服务和方法。
 - 不接受 `modules.extensions` 或 `role`。应用通过普通服务方法描述其业务能力，不增设宿主发现通道。旧部署的处理见[迁移说明](management.md#退出旧扩展表)。
+
+### 本地目录的交付范围
+
+省略 `[package]` 下的 `files` 时，交付整个本地包目录，包括隐藏文件。指定时，`files` 必须是**非空字符串数组**，作为白名单。根目录的 `package.toml` 始终随包原样交付，不必列出。每个模块的可执行入口都必须在交付范围内，宿主不会自动补选入口或推断运行依赖。
+
+- 每项是相对包根的路径，用 `/` 分隔，指向一个普通文件或子目录。目录递归包含全部内容；可加一个结尾 `/`，此时目标必须是目录。重复项和父子重叠项取并集，但每个显式指定的路径都必须存在并满足类型要求。
+- 拒绝空字符串、绝对路径、盘符前缀（如 `C:`）、空路径段、`.` 或 `..` 段、反斜线和 NUL。不支持通配（glob）或排除表达式；含 `*`、`?`、`[`、`]` 或以 `!` 开头的项均非法。例如入口 `command = ["./worker"]` 对应 `files = ["worker"]`，不能写成 `files = ["./worker"]`。
+- 不跟随符号链接，包括通往所选文件的中间目录。交付范围内的符号链接、硬链接、带 setuid 或 setgid 位的文件及特殊文件均会导致拒绝。
+
+`files` 只用于从源目录选择交付内容，指纹与落盘校验见[整包指纹](management.md#可选整包指纹)。清单仍用 `manifest_version = 1`；不认识 `files` 的旧宿主会拒绝该字段。
 
 ### 静态读取与协议预检
 
@@ -84,6 +94,7 @@ manifest_version = 1
 namespace = "demo"
 id = "calculator"
 version = "1.1.0"
+files = ["bin/"]
 
 [[modules]]
 id = "main"

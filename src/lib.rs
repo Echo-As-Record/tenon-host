@@ -1,5 +1,6 @@
 //! Tenon Host 的基础类型与校验规则。
 
+mod delivery;
 pub mod deployment;
 pub mod discovery;
 pub mod host;
