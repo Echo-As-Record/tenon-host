@@ -4,7 +4,7 @@
 
 ## 从提供者开始
 
-在模块进程内，stdin 和 stdout 专用于协议。不要向 stdout 打印日志。下面的无依赖提供者假定软件包清单已声明同名模块、版本和 `demo.math` 服务；安装、启用及授权仍由[管理流程](../../docs/architecture/management.md)完成。
+在模块进程内，stdin 和 stdout 专用于协议。不要向 stdout 打印日志。下面的无依赖提供者假定软件包清单已声明同名模块、版本和 `demo.math` 服务；安装、启用及授权仍由[管理流程](../../docs/developer/delivery.md)完成。需要一起运行两个进程时，可直接使用[计算器实战](../../docs/developer/services.md)的完整包和命令。
 
 ```python
 import asyncio
