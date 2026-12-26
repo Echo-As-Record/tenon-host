@@ -1,14 +1,16 @@
 # Tenon Host
 
-Tenon 是面向单机应用的模块化运行框架。目标是让不同语言编写的程序通过统一的生命周期和轻量 RPC 协作。用户安装一个应用，开发者可以独立替换其中的模块。
+Tenon 是面向单机应用的模块化运行框架。不同语言编写的程序通过统一的生命周期和轻量 RPC 协作。软件包是交付单位，模块独立启停，服务是调用双方的约定。
 
-**当前阶段：M9，含 [D40–D44 部署补充依赖](docs/architecture/management.md#部署补充依赖)候选实现。** 可在 Linux 上安装本地目录包，按模块启停与授权，运行双向 RPC，升级、恢复和保留数据卸载。用 `tenon --root ./runtime status` 初始化空目录，操作示例见[本地管理](docs/architecture/management.md#m8-本地管理)。协议仍在验证，跨语言替换和故障隔离见[集成测试](tests/cross_language.rs)。M10 在外部应用仓库验收。
+**[模块开发指南](docs/developer/README.md)** · [运行第一个模块](docs/developer/getting-started.md) · [提供和调用服务](docs/developer/services.md) · [进程协议](docs/protocol/README.md)
+
+**当前阶段：M9，含 [D40–D44 部署补充依赖](docs/architecture/management.md#部署补充依赖)候选实现。** 可在 Linux 上安装本地目录包，按模块启停与授权，运行双向 RPC，升级、恢复和保留数据卸载。用 `tenon --root ./runtime status` 初始化空目录，操作示例见[交付与升级](docs/developer/delivery.md)。协议仍在验证，跨语言替换和故障隔离见[集成测试](tests/cross_language.rs)。M10 在外部应用仓库验收。
 
 ```bash
 cargo run --locked -- --version
 ```
 
-预期输出为 `tenon 0.1.0`。初期平台是 Linux，使用 Rust 2024；工具链、检查命令与贡献流程见[开发指南](CONTRIBUTING.md)。本项目采用 [Apache-2.0](LICENSE)。
+预期输出为 `tenon 0.1.0`。初期平台是 Linux，使用 Rust 2024；工具链、检查命令与贡献流程见[宿主贡献指南](CONTRIBUTING.md)。本项目采用 [Apache-2.0](LICENSE)。
 
 管理员可选择[绑定受审成品的整包指纹](docs/architecture/management.md#可选整包指纹)。旧安装不会自动获得校验保障。绑定后，实际安装内容与审批不符会被拒绝，已安装的异常包将被隔离。
 
@@ -35,4 +37,4 @@ Tenon 不定义业务账户、数据模型或者用户权限。第一版只承�
 | [设计决策索引](docs/decisions/README.md) | D01–D39 的取舍及 D40–D44 候选补充 |
 | [开发路线](docs/roadmap.md) | 实现范围、里程碑与验收条件 |
 | [Python 模块 SDK](sdk/python/README.md) | Linux / asyncio 的协议 1.0 模块端候选实现，非宿主，也不预设业务权限 |
-| [开发指南](CONTRIBUTING.md) | 构建、测试、贡献与评审流程 |
+| [宿主贡献指南](CONTRIBUTING.md) | 构建、测试、贡献与评审流程 |
