@@ -289,15 +289,7 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                 modules.insert(m.id.to_string(), policy);
             }
             if let Some(previous) = prior {
-                if pkg.version.cmp_precedence(
-                    &previous
-                        .version
-                        .parse()
-                        .map_err(|_| invalid("invalid old version"))?,
-                ) != std::cmp::Ordering::Greater
-                {
-                    return Err(invalid("expected newer package"));
-                }
+                // 同版替换和降版也走同一份兼容确认、审批与恢复日志。
                 if previous
                     .modules
                     .iter()

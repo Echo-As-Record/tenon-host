@@ -340,7 +340,7 @@ fn invalid_selections_never_publish_or_create_data() {
 }
 
 #[test]
-fn legacy_pin_requires_external_approval_and_upgrade_cannot_downgrade() {
+fn legacy_pin_requires_external_approval_and_binding_cannot_be_dropped() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let src = tempfile::tempdir().unwrap();
@@ -509,7 +509,80 @@ fn automatic_restart_checks_again_after_a_live_package_changes() {
 }
 
 #[test]
-fn interrupted_upgrade_keeps_both_approvals_until_the_target_verifies() {
+fn replacement_ignores_version_order_not_approval_or_service_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src = tempfile::tempdir().unwrap();
+    let path = src.path().to_str().unwrap();
+    let id = "demo.minimal.worker";
+    let prepare = |version: &str, service: &str, asset: &str| {
+        let manifest = include_str!("fixtures/minimal/package.toml")
+            .replace("[package]", "[package]\nfiles=['worker','asset']")
+            .replace("1.0.0", version);
+        fs::write(
+            src.path().join("package.toml"),
+            format!("{manifest}\n[modules.provides]\n'demo.api'=['{service}']\n"),
+        )
+        .unwrap();
+        fs::write(src.path().join("asset"), asset).unwrap();
+    };
+    common::worker(src.path(), WORKER);
+    prepare("1.0.0", "1.0", "first");
+    let mut digest = install(root, src.path());
+    ok(root, &["grant", id, "provide", "demo.api"]);
+    ok(root, &["enable", id]);
+    let kept = root.join("data").join(id).join("kept");
+    fs::write(&kept, "untouched").unwrap();
+    for (version, service, content) in [("1.0.0", "1.0", "same"), ("0.9.0", "2.0", "lower")] {
+        let previous = installed(root, "demo.minimal");
+        let before = ok(root, &["status"]);
+        prepare(version, service, content);
+        let next = inspect(root, path);
+        assert_ne!(digest, next);
+        fs::write(src.path().join("notes"), "not shipped").unwrap();
+        let upgrade = |fp: &str, pass| {
+            call(
+                root,
+                &[
+                    "upgrade",
+                    path,
+                    "--approve",
+                    "--compatible",
+                    "--expected-fingerprint",
+                    fp,
+                ],
+                pass,
+            )
+        };
+        call(
+            root,
+            &[
+                "upgrade",
+                path,
+                "--approve",
+                "--expected-fingerprint",
+                &next,
+            ],
+            false,
+        );
+        call(root, &["upgrade", path, "--approve", "--compatible"], false);
+        upgrade(&digest, false);
+        assert_eq!(ok(root, &["status"]), before);
+        upgrade(&next, true);
+        let after = ok(root, &["status"]);
+        assert!(after.contains(&next) && after.contains("enabled=true"));
+        assert_eq!(after.contains("demo.api"), service == "1.0");
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "untouched");
+        let current = installed(root, "demo.minimal");
+        assert!(!previous.exists() && !current.join("notes").exists());
+        assert_eq!(fs::read_to_string(current.join("asset")).unwrap(), content);
+        digest = next;
+    }
+    ok(root, &["uninstall", "demo.minimal"]);
+}
+
+#[test]
+fn interrupted_same_version_upgrade_keeps_both_approvals_until_verified() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let src = tempfile::tempdir().unwrap();
@@ -520,7 +593,7 @@ fn interrupted_upgrade_keeps_both_approvals_until_the_target_verifies() {
         ok(root, &["enable", &format!("demo.{name}.worker")]);
     }
     let original = inspect(root, path);
-    package(src.path(), "target", "2.0.0", "");
+    let previous = installed(root, "demo.target");
     common::worker(
         src.path(),
         &WORKER.replace(
@@ -550,7 +623,7 @@ fn interrupted_upgrade_keeps_both_approvals_until_the_target_verifies() {
     let target = fs::read_dir(&parent)
         .unwrap()
         .filter_map(Result::ok)
-        .find(|e| e.file_name().as_encoded_bytes().starts_with(b"2.0.0-"))
+        .find(|e| e.path() != previous)
         .unwrap()
         .path();
     // 初次升级的验证进程已启动过一次；摘要不符时不能再次执行。
