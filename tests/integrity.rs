@@ -202,6 +202,143 @@ fn no_special_names_and_no_links_in_author_package() {
     call(root, &["inspect", path], false);
 }
 
+fn select(dir: &Path, files: &str) {
+    let manifest = include_str!("fixtures/minimal/package.toml")
+        .replace("[package]", &format!("[package]\nfiles = [{files}]"));
+    fs::write(dir.join("package.toml"), manifest).unwrap();
+}
+
+#[test]
+fn delivery_is_a_union_and_installed_integrity_is_not_filtered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src = tempfile::tempdir().unwrap();
+    let dir = src.path();
+    let path = dir.to_str().unwrap();
+    package(dir, "minimal", "1.0.0", "");
+    select(
+        dir,
+        "'res/', 'worker', 'res/sub/数据', 'worker', 'bin/one', 'package.toml'",
+    );
+    fs::create_dir_all(dir.join("res/sub")).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    for name in ["res/sub/数据", "res/.hidden", "bin/one"] {
+        fs::write(dir.join(name), b"shipped").unwrap();
+    }
+    let approved = inspect(root, path);
+    fs::write(dir.join("bin/one-more"), b"ignored").unwrap();
+    fs::write(dir.join("asset"), b"ignored").unwrap();
+    symlink("missing", dir.join("ignored-link")).unwrap();
+    assert_eq!(approved, inspect(root, path));
+    fs::write(dir.join("res/.hidden"), b"changed").unwrap();
+    assert_ne!(approved, inspect(root, path));
+    call(
+        root,
+        &[
+            "install",
+            path,
+            "--approve",
+            "--expected-fingerprint",
+            &approved,
+        ],
+        false,
+    );
+    fs::write(dir.join("res/.hidden"), b"shipped").unwrap();
+    assert_eq!(approved, install(root, dir));
+    let dest = installed(root, "demo.minimal");
+    for name in [
+        "package.toml",
+        "worker",
+        "res/sub/数据",
+        "res/.hidden",
+        "bin/one",
+    ] {
+        assert_eq!(
+            fs::read(dest.join(name)).unwrap(),
+            fs::read(dir.join(name)).unwrap()
+        );
+    }
+    for name in ["bin/one-more", "asset", "ignored-link"] {
+        assert!(dest.join(name).symlink_metadata().is_err());
+    }
+    assert!(ok(root, &["status"]).contains("integrity=verified"));
+    // 即使 files 未声明此路径，已经批准的目录也不能额外混入文件。
+    fs::set_permissions(&dest, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(dest.join("extra"), b"tampered").unwrap();
+    fs::set_permissions(&dest, fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(ok(root, &["status"]).contains("integrity=quarantined"));
+    ok(root, &["uninstall", "demo.minimal"]);
+}
+
+#[test]
+fn pin_checks_the_whole_installed_directory_even_with_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src = tempfile::tempdir().unwrap();
+    let dir = src.path();
+    let path = dir.to_str().unwrap();
+    package(dir, "minimal", "1.0.0", "");
+    select(dir, "'worker'");
+    let fp = inspect(root, path);
+    ok(root, &["install", path, "--approve"]);
+    let dest = installed(root, "demo.minimal");
+    assert!(dest.join("package.toml").exists());
+    assert!(!dest.join("asset").exists());
+    fs::set_permissions(&dest, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(dest.join(".extra"), b"unexpected").unwrap();
+    call(
+        root,
+        &[
+            "pin",
+            "demo.minimal",
+            "--approve",
+            "--expected-fingerprint",
+            &fp,
+        ],
+        false,
+    );
+    assert!(ok(root, &["status"]).contains("integrity=unbound"));
+    ok(root, &["uninstall", "demo.minimal"]);
+}
+
+#[test]
+fn invalid_selections_never_publish_or_create_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src = tempfile::tempdir().unwrap();
+    let dir = src.path();
+    let path = dir.to_str().unwrap();
+    package(dir, "minimal", "1.0.0", "");
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/real"), b"asset").unwrap();
+    symlink("sub", dir.join("alias")).unwrap();
+    symlink("../asset", dir.join("sub/link")).unwrap();
+    fs::hard_link(dir.join("asset"), dir.join("hard")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(dir.join("sock")).unwrap();
+    for list in [
+        "'sub/real'",
+        "'worker/'",
+        "'worker', 'worker/child'",
+        "'worker', 'absent'",
+        "'worker', 'alias/real'",
+        "'worker', 'sub/'",
+        "'worker', 'hard'",
+        "'worker', 'sock'",
+        "'worker', 'package.toml/'",
+    ] {
+        select(dir, list);
+        call(root, &["inspect", path], false);
+        call(root, &["install", path, "--approve"], false);
+    }
+    fs::remove_file(dir.join("sub/link")).unwrap();
+    select(dir, "'worker', 'sub/', 'sub/missing'");
+    call(root, &["inspect", path], false);
+    call(root, &["install", path, "--approve"], false);
+    assert!(ok(root, &["status"]).is_empty());
+    assert_eq!(fs::read_dir(root.join("packages")).unwrap().count(), 0);
+    assert!(!root.join("data/demo.minimal.worker").exists());
+}
+
 #[test]
 fn legacy_pin_requires_external_approval_and_upgrade_cannot_downgrade() {
     let tmp = tempfile::tempdir().unwrap();

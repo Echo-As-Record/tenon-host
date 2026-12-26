@@ -1,22 +1,20 @@
 //! 受信本地目录的内容一致性检查。指纹属于管理记录，不进入模块协议。
-use crate::deployment::invalid;
+use crate::{
+    delivery::{self, MAX_DEPTH, Selection},
+    deployment::invalid,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
     io::{self, Read},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
-    },
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
 };
 
 use tokio::sync::{Semaphore, oneshot};
 
 const PREFIX: &str = "sha256-v1:";
-pub(crate) const MAX_DEPTH: usize = 64;
 
 /// 缺失表示旧交付没有内容审批。显式 null 或格式损坏不能静默退回旧模式。
 #[derive(Clone, Default, Serialize)]
@@ -61,9 +59,13 @@ impl Approval {
 }
 
 pub(crate) fn fingerprint(root: &Path) -> io::Result<String> {
+    selected_fingerprint(root, Selection::all())
+}
+
+pub(crate) fn selected_fingerprint(root: &Path, selection: Selection) -> io::Result<String> {
     let mut digest = Sha256::new();
     digest.update(b"tenon.package.v1\0");
-    walk(root, root, 0, &mut digest, &mut [0u8; 65536])?;
+    walk(root, root, 0, selection, &mut digest, &mut [0u8; 65536])?;
     Ok(format!("{PREFIX}{:x}", digest.finalize()))
 }
 
@@ -71,34 +73,21 @@ fn walk(
     root: &Path,
     dir: &Path,
     depth: usize,
+    selection: Selection,
     digest: &mut Sha256,
     buffer: &mut [u8],
 ) -> io::Result<()> {
     if depth > MAX_DEPTH || !dir.symlink_metadata()?.is_dir() {
         return Err(invalid("invalid package directory"));
     }
-    let mut names = fs::read_dir(dir)?
-        .map(|entry| entry.map(|e| e.file_name()))
-        .collect::<io::Result<Vec<_>>>()?;
-    names.sort_unstable();
-    for name in names {
+    for (name, child) in selection.children(dir)? {
         let path = dir.join(name);
-        let meta = path.symlink_metadata()?;
+        let meta = child.metadata(&path)?;
         if meta.is_dir() {
-            walk(root, &path, depth + 1, digest, buffer)?;
+            walk(root, &path, depth + 1, child, digest, buffer)?;
             continue;
         }
-        if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o6000 != 0 {
-            return Err(invalid("links, privileged and special files forbidden"));
-        }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)?;
-        let opened = file.metadata()?;
-        if !opened.is_file() || opened.dev() != meta.dev() || opened.ino() != meta.ino() {
-            return Err(invalid("package changed during inspection"));
-        }
+        let mut file = delivery::open_file(&path, &meta)?;
         let mut content = Sha256::new();
         loop {
             match file.read(buffer) {
@@ -164,7 +153,7 @@ impl LaunchChecks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
     fn stable_byte_order_and_content_vector() {

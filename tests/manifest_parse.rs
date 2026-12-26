@@ -20,6 +20,49 @@ fn directory_and_text_have_the_same_static_result() {
 }
 
 #[test]
+fn delivery_paths_are_explicit_relative_names_not_patterns() {
+    let parse = |list: &str| {
+        MINIMAL
+            .replace("[package]", &format!("[package]\nfiles = {list}"))
+            .parse::<PackageManifest>()
+    };
+    assert!(
+        MINIMAL
+            .parse::<PackageManifest>()
+            .unwrap()
+            .files()
+            .is_none()
+    );
+    let pkg = parse("['worker', '模型 1/', '.asset']").unwrap();
+    assert_eq!(pkg.files().unwrap(), ["worker", "模型 1/", ".asset"]);
+    for bad in [
+        "[]",
+        "'worker'",
+        "[1]",
+        "['']",
+        "['/etc']",
+        "['C:/a']",
+        "['.']",
+        "['./bin']",
+        "['a/../b']",
+        "['a//b']",
+        "['a//']",
+        "['a/./b']",
+        r"['a\b']",
+        "['**']",
+        "['!tests']",
+        "['a?']",
+        "['[ab]']",
+        r#"["a\u0000b"]"#,
+    ] {
+        assert!(
+            matches!(parse(bad), Err(LoadError::Field { path, .. }) if path.starts_with("package.files")),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn documented_calculator_parses_and_matches() {
     let text = include_str!("../docs/architecture/model.md")
         .split_once("```toml\n")

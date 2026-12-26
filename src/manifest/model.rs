@@ -98,6 +98,7 @@ pub struct PackageManifest {
     pub version: SoftwareVersion,
     pub name: Option<String>,
     pub description: Option<String>,
+    pub(super) files: Option<Vec<String>>,
     modules: Vec<ModuleManifest>,
 }
 
@@ -139,12 +140,18 @@ impl PackageManifest {
             version,
             name: None,
             description: None,
+            files: None,
             modules,
         })
     }
 
     pub fn id(&self) -> &PackageId {
         &self.id
+    }
+
+    /// 源码交付范围。None 表示完整目录；根清单始终交付。
+    pub fn files(&self) -> Option<&[String]> {
+        self.files.as_deref()
     }
 
     pub fn modules(&self) -> &[ModuleManifest] {

@@ -7,7 +7,7 @@ use crate::{
     discovery::{Catalog, Entry, Grants, blocked},
     host::Host,
     identity::{ModuleId, PackageId},
-    integrity::{Approval, fingerprint},
+    integrity::Approval,
     manifest::{ModuleManifest, PackageManifest},
     version::SoftwareVersion,
 };
@@ -199,9 +199,8 @@ fn protect(old: &Catalog, new: &Catalog) -> io::Result<()> {
 pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
     let base = root.path();
     if let ["inspect", source] = args {
-        let path = Path::new(source);
-        let value = fingerprint(path)?;
-        describe(&storage::manifest(&path.canonicalize()?)?);
+        let (pkg, value) = storage::inspect(Path::new(source))?;
+        describe(&pkg);
         println!("fingerprint={value}");
         return Ok(());
     }

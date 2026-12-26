@@ -1,6 +1,10 @@
 //! 同文件系统内先持久化程序，再原子发布自描述的部署记录。
 use super::*;
-use crate::deployment::{directory, owned};
+use crate::{
+    delivery::{self, Selection},
+    deployment::{directory, owned},
+    integrity::selected_fingerprint,
+};
 use std::{
     fs::{self, File, OpenOptions, Permissions},
     io::{Read, Write},
@@ -65,22 +69,19 @@ pub(super) fn load(root: &Path) -> io::Result<StateFile> {
     Ok(state)
 }
 
-fn copy_tree(source: &Path, target: &Path, depth: usize) -> io::Result<()> {
-    if depth > crate::integrity::MAX_DEPTH || !source.symlink_metadata()?.is_dir() {
+fn copy_tree(source: &Path, target: &Path, depth: usize, selection: Selection) -> io::Result<()> {
+    if depth > delivery::MAX_DEPTH || !source.symlink_metadata()?.is_dir() {
         return Err(invalid("invalid package directory"));
     }
     fs::create_dir(target)?;
-    for child in fs::read_dir(source)? {
-        let child = child?;
-        let to = target.join(child.file_name());
-        let meta = child.path().symlink_metadata()?;
+    for (name, child) in selection.children(source)? {
+        let from = source.join(&name);
+        let to = target.join(name);
+        let meta = child.metadata(&from)?;
         if meta.is_dir() {
-            copy_tree(&child.path(), &to, depth + 1)?;
-        } else if meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o6000 == 0 {
-            let mut input = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(child.path())?;
+            copy_tree(&from, &to, depth + 1, child)?;
+        } else {
+            let mut input = delivery::open_file(&from, &meta)?;
             let mut output = OpenOptions::new()
                 .create_new(true)
                 .mode(0o600)
@@ -93,8 +94,6 @@ fn copy_tree(source: &Path, target: &Path, depth: usize) -> io::Result<()> {
                 0o400
             }))?;
             output.sync_all()?;
-        } else {
-            return Err(invalid("links, privileged and special files forbidden"));
         }
     }
     if depth > 0 {
@@ -103,32 +102,42 @@ fn copy_tree(source: &Path, target: &Path, depth: usize) -> io::Result<()> {
     sync(target)
 }
 
-pub(super) fn manifest(p: &Path) -> io::Result<PackageManifest> {
-    let pkg = PackageManifest::read_from(p).map_err(|error| {
+fn manifest(p: &Path) -> io::Result<PackageManifest> {
+    PackageManifest::read_from(p).map_err(|error| {
         if matches!(error, crate::manifest::LoadError::RemovedExtensions { .. }) {
             invalid("modules.extensions is no longer accepted; migrate to service contracts")
         } else {
             invalid("invalid package manifest")
         }
-    })?;
-    check_entry(p, &pkg)?;
-    Ok(pkg)
+    })
+}
+
+pub(super) fn inspect(source: &Path) -> io::Result<(PackageManifest, String)> {
+    if !source.symlink_metadata()?.is_dir() {
+        return Err(invalid("invalid source directory"));
+    }
+    let pkg = manifest(source)?;
+    let value = selected_fingerprint(source, Selection::source(&pkg)?)?;
+    // 原始目录的任一执行位都会在暂存时归一化为所有者可执行。
+    check_entry(&source.canonicalize()?, &pkg, 0o111)?;
+    Ok((pkg, value))
 }
 
 pub(super) fn installed_manifest(p: &Path) -> io::Result<(PackageManifest, bool)> {
     let (pkg, legacy) =
         PackageManifest::read_installed(p).map_err(|_| invalid("invalid installed manifest"))?;
-    check_entry(p, &pkg)?;
+    check_entry(p, &pkg, 0o100)?;
     Ok((pkg, legacy))
 }
 
-fn check_entry(p: &Path, pkg: &PackageManifest) -> io::Result<()> {
+fn check_entry(p: &Path, pkg: &PackageManifest, executable: u32) -> io::Result<()> {
     pkg.check_protocols(&["1.0".parse().unwrap()])
         .map_err(|_| invalid("incompatible protocol"))?;
     for m in pkg.modules() {
         let path = p.join(m.command.program());
         let meta = path.symlink_metadata()?;
-        if !meta.is_file() || meta.mode() & 0o100 == 0 || !path.canonicalize()?.starts_with(p) {
+        if !meta.is_file() || meta.mode() & executable == 0 || !path.canonicalize()?.starts_with(p)
+        {
             return Err(invalid("invalid package entry"));
         }
     }
@@ -163,9 +172,14 @@ pub(super) fn stage(
         return Err(invalid("staging collision"));
     }
     let mut guard = Stage(Some(staging.clone()));
-    copy_tree(source, &staging, 0)?;
+    let requested = manifest(source)?;
+    copy_tree(source, &staging, 0, Selection::source(&requested)?)?;
     approval.verify(&staging)?;
     let pkg = manifest(&staging)?;
+    if pkg != requested {
+        return Err(invalid("manifest changed during staging"));
+    }
+    check_entry(&staging, &pkg, 0o100)?;
     let parent = base.join(pkg.id().as_str());
     directory(&parent)?;
     let target = parent.join(format!("{}-{token}", pkg.version));
