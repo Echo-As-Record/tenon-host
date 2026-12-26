@@ -1,0 +1,215 @@
+//! 本地 Git 仓库充当上游；不需要网络、令牌或开发者的 Git 配置。
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
+    process::Command,
+};
+
+struct Lab {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+}
+impl Lab {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("upstream with spaces");
+        fs::create_dir(&repo).unwrap();
+        let lab = Self {
+            root: tmp.path().join("instance"),
+            repo,
+            _tmp: tmp,
+        };
+        lab.git(&["init", "--quiet", "-b", "dev"]);
+        lab.write("demo", "1.0.0", "['worker','assets/']");
+        let worker = lab.repo.join("worker");
+        fs::write(&worker, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(worker, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir(lab.repo.join("assets")).unwrap();
+        fs::write(lab.repo.join("assets/你好"), b"original\0").unwrap();
+        fs::write(lab.repo.join(".gitattributes"), "worker export-ignore\n").unwrap();
+        symlink("missing", lab.repo.join("ignored")).unwrap();
+        lab.commit();
+        lab
+    }
+    fn write(&self, id: &str, version: &str, files: &str) {
+        let text = include_str!("fixtures/minimal/package.toml")
+            .replace("[package]", &format!("[package]\nfiles={files}"))
+            .replace("minimal", id)
+            .replace("1.0.0", version);
+        fs::write(self.repo.join("package.toml"), text).unwrap();
+    }
+    fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .current_dir(&self.repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+    fn commit(&self) -> String {
+        self.git(&["add", "--all"]);
+        self.git(&["commit", "--quiet", "-m", "fixture"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+    fn url(&self) -> &str {
+        self.repo.to_str().unwrap()
+    }
+    fn cli(&self, args: &[&str], success: bool) -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_tenon"))
+            .arg("--root")
+            .arg(&self.root)
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), success, "{args:?}: {err}");
+        assert!(!err.contains("DO_NOT_PRINT"));
+        assert_eq!(fs::read_dir(self.root.join("run")).unwrap().count(), 0);
+        String::from_utf8(if success { out.stdout } else { out.stderr }).unwrap()
+    }
+    fn inspect(&self, rev: &str) -> String {
+        let output = self.cli(&["inspect", "--git", self.url(), "--ref", rev], true);
+        output
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("fingerprint=")
+            .unwrap()
+            .to_owned()
+    }
+    fn program(&self) -> PathBuf {
+        let mut dirs = fs::read_dir(self.root.join("packages/demo.demo")).unwrap();
+        let dir = dirs.next().unwrap().unwrap().path();
+        assert!(dirs.next().is_none());
+        dir
+    }
+    fn uninstall(&self) {
+        self.cli(&["uninstall", "demo.demo"], true);
+    }
+}
+
+#[test]
+fn head_branch_tag_and_commit_deliver_the_same_tracked_files() {
+    let lab = Lab::new();
+    let rev = lab.git(&["rev-parse", "HEAD"]);
+    lab.git(&["tag", "-a", "v1", "-m", "annotated"]);
+    let local = lab.cli(&["inspect", lab.url()], true);
+    let fp = lab.inspect("dev");
+    assert!(local.contains(&fp));
+    fs::write(lab.repo.join("worker"), "not committed").unwrap();
+    fs::write(lab.repo.join("assets/untracked"), "not committed").unwrap();
+    for name in ["v1", "refs/heads/dev", "refs/tags/v1", &rev] {
+        assert_eq!(lab.inspect(name), fp);
+    }
+    let default = lab.cli(&["inspect", "--git", lab.url()], true);
+    assert!(default.contains(&rev) && default.contains(&fp));
+    lab.git(&["tag", "dev"]);
+    assert!(
+        lab.cli(&["inspect", "--git", lab.url(), "--ref", "dev"], false)
+            .contains("ambiguous")
+    );
+    lab.cli(&["install", "--git", lab.url(), "--approve"], false);
+    lab.cli(
+        &[
+            "install",
+            "--git",
+            lab.url(),
+            "--ref",
+            "refs/heads/dev",
+            "--approve",
+            "--expected-fingerprint",
+            &fp,
+        ],
+        true,
+    );
+    let dest = lab.program();
+    assert!(!dest.join(".git").exists() && !dest.join("assets/untracked").exists());
+    assert_eq!(fs::read(dest.join("assets/你好")).unwrap(), b"original\0");
+    assert_eq!(
+        fs::metadata(dest.join("worker"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o500
+    );
+    assert_eq!(fs::read_dir(dest).unwrap().count(), 3);
+    let source = lab.repo.canonicalize().unwrap();
+    assert_eq!(source, lab.repo);
+    let moved = source.with_file_name("offline");
+    assert!(!moved.exists() && moved.parent() == Some(lab._tmp.path()));
+    fs::rename(&source, &moved).unwrap();
+    let status = lab.cli(&["status"], true);
+    assert!(
+        status.contains("refs/heads/dev")
+            && status.contains(&rev)
+            && status.contains("integrity=verified")
+    );
+    lab.uninstall();
+}
+
+#[test]
+fn moved_ref_needs_fresh_approval_and_selected_links_are_rejected() {
+    let lab = Lab::new();
+    let pinned = lab.inspect("dev");
+    fs::write(lab.repo.join("assets/你好"), "new bytes").unwrap();
+    lab.commit();
+    lab.cli(
+        &[
+            "install",
+            "--git",
+            lab.url(),
+            "--ref",
+            "dev",
+            "--approve",
+            "--expected-fingerprint",
+            &pinned,
+        ],
+        false,
+    );
+    assert!(lab.cli(&["status"], true).is_empty());
+    symlink("../worker", lab.repo.join("assets/link")).unwrap();
+    lab.commit();
+    lab.cli(&["inspect", "--git", lab.url()], false);
+    assert!(!lab.root.join("data/demo.demo.worker").exists());
+}
+
+#[test]
+fn unsafe_locations_and_refs_are_never_stored_or_echoed() {
+    let lab = Lab::new();
+    for bad in [
+        "ext::DO_NOT_PRINT",
+        "-DO_NOT_PRINT",
+        "https://DO_NOT_PRINT@example.invalid/repo",
+        "https://example.invalid/repo?DO_NOT_PRINT",
+        "ssh://user:DO_NOT_PRINT@example.invalid/path",
+        "http://example.invalid/DO_NOT_PRINT",
+    ] {
+        lab.cli(&["inspect", "--git", bad], false);
+    }
+    for bad in [
+        "-option",
+        "refs/pull/1/head",
+        "dev:main",
+        "HEAD~1",
+        "HEAD@{1}",
+        "a..b",
+        "a\nb",
+    ] {
+        lab.cli(&["inspect", "--git", lab.url(), "--ref", bad], false);
+    }
+    assert!(lab.cli(&["status"], true).is_empty());
+}

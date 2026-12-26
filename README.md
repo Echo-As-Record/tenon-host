@@ -4,7 +4,7 @@ Tenon 是面向单机应用的模块化运行框架。不同语言编写的程�
 
 **[模块开发指南](docs/developer/README.md)** · [运行第一个模块](docs/developer/getting-started.md) · [提供和调用服务](docs/developer/services.md) · [进程协议](docs/protocol/README.md)
 
-**当前阶段：M9，含 [D40–D44 部署补充依赖](docs/architecture/management.md#部署补充依赖)候选实现。** 可在 Linux 上安装本地目录包，按模块启停与授权，运行双向 RPC，升级、恢复和保留数据卸载。用 `tenon --root ./runtime status` 初始化空目录，操作示例见[交付与升级](docs/developer/delivery.md)。协议仍在验证，跨语言替换和故障隔离见[集成测试](tests/cross_language.rs)。M10 在外部应用仓库验收。
+**当前阶段：M9，含 [D40–D44 部署补充依赖](docs/architecture/management.md#部署补充依赖)候选实现。** 可在 Linux 上安装本地目录包或 [Git 快照](docs/developer/delivery.md#从-git-安装)，按模块启停与授权，运行双向 RPC，升级、恢复和保留数据卸载。用 `tenon --root ./runtime status` 初始化空目录，操作示例见[交付与升级](docs/developer/delivery.md)。协议仍在验证，跨语言替换和故障隔离见[集成测试](tests/cross_language.rs)。M10 在外部应用仓库验收。
 
 ```bash
 cargo run --locked -- --version
@@ -26,7 +26,7 @@ cargo run --locked -- --version
 消费者进程 ── call(binding, add, …) ──▶ Tenon ── invoke(…, add, …) ──▶ 提供者进程
 ```
 
-Tenon 不定义业务账户、数据模型或者用户权限。第一版只承载管理员信任的本地模块，不是恶意代码沙箱，也不提供跨机器服务发现。
+Tenon 不定义业务账户、数据模型或者用户权限。第一版只承载管理员信任的模块，不是恶意代码沙箱，也不提供跨机器服务发现。
 
 ## 设计与进度
 
