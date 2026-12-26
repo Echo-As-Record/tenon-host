@@ -35,6 +35,8 @@ struct Installed {
     token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     git: Option<git::Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Approval::unbound")]
     fingerprint: Approval,
     modules: BTreeMap<String, Policy>,
@@ -100,9 +102,7 @@ impl StateFile {
         let mut catalog = Catalog::new();
         let mut paths = Paths::new();
         for (id, pkg) in &self.active {
-            if let Some(source) = &pkg.git {
-                source.validate()?;
-            }
+            pkg.source()?;
             // 完整性失败只移除该包的运行资格，不从异常目录读取声明或推导授权。
             let checked = (|| {
                 let dir = storage::location(root, id, pkg)?;
@@ -245,6 +245,83 @@ impl Snapshot<'_> {
     }
 }
 
+impl Installed {
+    // 读取已装记录不应访问来源；只有管理员主动检查或替换时才需要它在线。
+    fn source(&self) -> io::Result<Option<Input<'_>>> {
+        match (&self.git, &self.directory) {
+            (Some(git), None) if !self.fingerprint.unbound() => {
+                git.validate()?;
+                Ok(Some(git.input()))
+            }
+            (None, Some(dir)) if dir.is_absolute() => Ok(Some(Input::Directory(dir))),
+            (None, None) => Ok(None),
+            _ => Err(invalid("invalid installation source")),
+        }
+    }
+}
+
+async fn outdated(root: &Path, state: &StateFile, only: Option<&str>) -> io::Result<()> {
+    if state.pending.is_some() {
+        return Err(invalid("pending verification: recover first"));
+    }
+    if only.is_some_and(|id| !state.active.contains_key(id)) {
+        return Err(invalid("unknown package"));
+    }
+    let mut failed = false;
+    for (id, installed) in &state.active {
+        if only.is_some_and(|name| name != id) {
+            continue;
+        }
+        id.parse::<PackageId>()
+            .map_err(|_| invalid("invalid package id"))?;
+        let Some(source) = installed.source()? else {
+            println!("{id} untracked");
+            continue;
+        };
+        let check = async {
+            let directory = storage::location(root, id, installed)?;
+            let actual = crate::integrity::fingerprint(&directory)?;
+            if !installed.fingerprint.unbound() && installed.fingerprint.label() != actual {
+                return Err(invalid("installed package failed integrity check"));
+            }
+            let snapshot = source.fetch(root).await?;
+            let (pkg, next) = storage::inspect(snapshot.path())?;
+            if pkg.id().as_str() != id {
+                return Err(invalid("source package ID changed"));
+            }
+            let status = if next == actual {
+                "unchanged"
+            } else {
+                "changed"
+            };
+            println!(
+                "{id} {status} installed={} candidate={} fingerprint={next}",
+                installed.version, pkg.version
+            );
+            if let Some(git) = snapshot.origin() {
+                git.describe();
+            }
+            if next != actual {
+                let (previous, _) = storage::installed_manifest(&directory)?;
+                println!("installed declarations:");
+                describe(&previous);
+                println!("candidate declarations:");
+                describe(&pkg);
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(err) = check {
+            failed = true;
+            eprintln!("{id} unavailable: {err}");
+        }
+    }
+    if failed {
+        return Err(invalid("could not verify every requested source"));
+    }
+    Ok(())
+}
+
 /// 管理员通过 inspect 审查声明。安装不授予任何能力。
 pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
     let base = root.path();
@@ -261,6 +338,24 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
         }
         println!("fingerprint={value}");
         return Ok(());
+    }
+    if let ["outdated", tail @ ..] = args {
+        let only = match tail {
+            [] => None,
+            [id] => Some(*id),
+            _ => return Err(invalid("expected outdated [PACKAGE]")),
+        };
+        // 不回收历史版本、不写入 seen 或候选，不初始化空根的部署记录。
+        if !base.join("state/deployment.json").try_exists()?
+            && std::fs::read_dir(base.join("packages"))?.next().is_none()
+        {
+            return if only.is_some() {
+                Err(invalid("unknown package"))
+            } else {
+                Ok(())
+            };
+        }
+        return outdated(base, &storage::load(base)?, only).await;
     }
     let mut state = storage::load(base)?;
     storage::collect(base, &mut state)?;
@@ -302,7 +397,19 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
         }
         [action @ ("install" | "upgrade"), args @ ..] => {
             let upgrade = *action == "upgrade";
-            let (source, rest) = Input::parse(args)?;
+            let (source, tracked, rest) = match args {
+                ["--tracked", id, rest @ ..] if upgrade => {
+                    let prior = state.active.get(*id).ok_or(invalid("unknown package"))?;
+                    let source = prior
+                        .source()?
+                        .ok_or(invalid("package has no recorded source"))?;
+                    (source, Some(*id), rest)
+                }
+                _ => {
+                    let (source, rest) = Input::parse(args)?;
+                    (source, None, rest)
+                }
+            };
             let rest = match (upgrade, rest) {
                 (false, ["--approve", r @ ..]) | (true, ["--approve", "--compatible", r @ ..]) => r,
                 _ => return Err(invalid("expected --approve and, for upgrade, --compatible")),
@@ -312,11 +419,42 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                 ["--expected-fingerprint", value] => Approval::parse(value)?,
                 _ => return Err(invalid("expected --expected-fingerprint VALUE")),
             };
-            if matches!(source, Input::Git(..)) && approval.unbound() {
-                return Err(invalid("Git delivery requires --expected-fingerprint"));
+            if (tracked.is_some() || matches!(source, Input::Git(..))) && approval.unbound() {
+                return Err(invalid(
+                    "Git or tracked delivery requires --expected-fingerprint",
+                ));
             }
             let snapshot = source.fetch(base).await?;
+            if let Some(id) = tracked {
+                let (pkg, fp) = storage::inspect(snapshot.path())?;
+                if pkg.id().as_str() != id {
+                    return Err(invalid("source package ID changed"));
+                }
+                if fp != approval.label() {
+                    return Err(invalid("package fingerprint mismatch"));
+                }
+                if !isolated.contains(id) {
+                    let prior = &state.active[id];
+                    let same = if prior.fingerprint.unbound() {
+                        crate::integrity::fingerprint(&storage::location(base, id, prior)?)? == fp
+                    } else {
+                        prior.fingerprint.label() == fp
+                    };
+                    if same {
+                        // 比较不是批准：未绑定的记录仍需显式 pin。
+                        println!("{id} unchanged fingerprint={fp}");
+                        return Ok(());
+                    }
+                }
+            }
+            let directory = match &snapshot {
+                Snapshot::Directory(dir) => Some(dir.canonicalize()?),
+                Snapshot::Git(_) => None,
+            };
             let (pkg, token, guard) = storage::stage(base, snapshot.path(), &approval)?;
+            if tracked.is_some_and(|id| pkg.id().as_str() != id) {
+                return Err(invalid("source package ID changed"));
+            }
             let git = snapshot.origin().cloned();
             drop(snapshot);
             describe(&pkg);
@@ -378,6 +516,7 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                     token,
                     fingerprint: approval,
                     git,
+                    directory,
                     modules,
                 },
             );
@@ -436,6 +575,8 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                 );
                 if let Some(source) = &p.git {
                     source.describe();
+                } else if let Some(path) = &p.directory {
+                    println!("directory={path:?}");
                 }
                 if legacy.contains(id) {
                     println!("{id} legacy_extensions=true");
