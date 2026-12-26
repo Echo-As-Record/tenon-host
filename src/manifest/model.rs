@@ -57,6 +57,8 @@ pub struct ModuleManifest {
     pub description: Option<String>,
     pub protocol: ProtocolVersion,
     pub command: CommandSpec,
+    /// 单次启动预算（毫秒）；未声明时沿用宿主设置。
+    pub startup_timeout_ms: Option<u64>,
     pub provides: BTreeMap<ServiceId, OfferedVersions>,
     pub requires: Vec<ServiceRequirement>,
     /// 允许部署者补充明确的可选需求；本身不授予任何服务的使用许可。
@@ -64,6 +66,16 @@ pub struct ModuleManifest {
 }
 
 impl ModuleManifest {
+    pub(crate) fn check_startup_timeout(&self) -> Result<(), ManifestError> {
+        if self
+            .startup_timeout_ms
+            .is_some_and(|ms| !(1000..=600_000).contains(&ms))
+        {
+            return Err(ManifestError::InvalidStartupTimeout(self.id.clone()));
+        }
+        Ok(())
+    }
+
     /// 从原始声明生成独立的部署副本。补充项没有必要性和提供者参数。
     pub fn with_additional_requires(
         &self,
@@ -118,6 +130,7 @@ impl PackageManifest {
         }
         let mut seen = BTreeSet::new();
         for module in &modules {
+            module.check_startup_timeout()?;
             let owner = module.id.as_str().rsplit_once('.').map(|(pkg, _)| pkg);
             if owner != Some(id.as_str()) {
                 return Err(ManifestError::ForeignModule(module.id.clone()));

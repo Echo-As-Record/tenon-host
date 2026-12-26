@@ -140,6 +140,24 @@ for line in sys.stdin:
  if json.loads(line).get("method")=="tenon.shutdown": break
 "#;
 #[tokio::test]
+async fn only_the_configured_module_can_outwait_host_startup() {
+    use std::time::Duration;
+    let t = tempfile::tempdir().unwrap();
+    let delayed = format!("time.sleep(0.25)\n{READY}");
+    let mut slow = entry("slow", "", "");
+    slow.module.startup_timeout_ms = Some(300_000);
+    let mut h = host(
+        t.path(),
+        vec![(slow, &delayed), (entry("other", "", ""), &delayed)],
+    );
+    assert_eq!(h.startup, Duration::from_secs(30));
+    h.startup = Duration::from_millis(50);
+    until(&mut h, |h| h.state(&id("slow")) == State::Ready).await;
+    assert!(h.fault(&id("other")).is_some());
+    h.shutdown().await;
+}
+
+#[tokio::test]
 async fn loss_before_and_after_ready() {
     for stage in [State::Starting, State::Ready] {
         let t = tempfile::tempdir().unwrap();

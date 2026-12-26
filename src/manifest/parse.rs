@@ -184,6 +184,11 @@ fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifes
         };
         LoadError::Invalid { path, source }
     })?;
+    let startup_timeout_ms = match data.remove("startup_timeout_ms") {
+        None => None,
+        Some(Value::Integer(ms)) if ms >= 0 => Some(ms as u64),
+        _ => return Err(field(&format!("{path}.startup_timeout_ms"), "应为正整数")),
+    };
     let name = display_text(&mut data, path, "name")?;
     let description = display_text(&mut data, path, "description")?;
 
@@ -219,17 +224,22 @@ fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifes
         }
     }
     finish(data, &format!("{path}."))?;
-    Ok(ModuleManifest {
+    let module = ModuleManifest {
         id,
         version,
         name,
         description,
         protocol,
         command,
+        startup_timeout_ms,
         provides,
         requires,
         allow_additional_requires,
-    })
+    };
+    module
+        .check_startup_timeout()
+        .map_err(|e| invalid(&format!("{path}.startup_timeout_ms"), e))?;
+    Ok(module)
 }
 
 fn requirement(value: Value, path: &str) -> Result<ServiceRequirement, LoadError> {

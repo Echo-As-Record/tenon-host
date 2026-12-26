@@ -57,12 +57,13 @@ Service 与 Tenon Protocol 的 `MAJOR.MINOR` 共用语法，不共用兼容规�
 |---|---|---|
 | 顶层 | `manifest_version`、`package` 表、非空 `modules` 表数组 | 无 |
 | `package` | `namespace`、`id`、`version` | `name`、`description`、[`files`](#本地目录的交付范围) |
-| 每个模块 | `id`、`version`、`protocol`、`command` | `name`、`description`、`provides`、`requires`、`allow_additional_requires` |
+| 每个模块 | `id`、`version`、`protocol`、`command` | `name`、`description`、`startup_timeout_ms`、`provides`、`requires`、`allow_additional_requires` |
 | 每项 `requires` | `service`、`version` | `optional`，布尔值，默认 `false` |
 
 - `manifest_version` 是独立的正整数格式代际，第一版只接受整数 `1`，不从其他版本推断。身份、软件版本、协议版本、服务版本及展示字段都用字符串。
 - 包和模块的 `id` 都是单段局部名；依次与命名空间、包身份拼成[完整身份](#名称与身份)。同包内模块身份不得重复。展示信息不参与判断。
 - `command` 是非空字符串数组。第一项是相对包根目录的显式文件路径（如 `./worker` 或 `bin/worker`），不能是裸命令名、绝对路径、以 `/` 或 `/.` 结尾的目录形式，也不能含 `..` 路径段。各项不得含 NUL。其余参数原样传递，不经 Shell 拆词或展开。默认工作目录为包根目录，不搜索 `PATH`。字面校验不能证明文件存在、可执行或链接目标在包内，实际入口仍须在[安装与启动](../developer/delivery.md#准备成品)时核验。
+- `startup_timeout_ms` 是该模块每次启动的[总时限](runtime.md#启动时限)，单位毫秒，只接受 `1000` 至 `600000` 的整数（含两端）。省略时使用宿主的 `Host::startup`，默认 30 秒。格式仍为第一版；不识别此字段的旧宿主会拒绝含此字段的清单。
 - `provides` 是从完整服务 ID 到非空版本数组的表。`requires` 是依赖表数组，每个模块对同一服务至多声明一次，不因主版本或可选性不同而放宽。两者省略均为空；包外提供者缺席不影响描述本身的合法性。
 - `allow_additional_requires` 为布尔值，缺省 `false`。只有显式 `true` 的模块可以接受[部署补充依赖](management.md#部署补充依赖)。补充项不改写包描述、不指定提供者、不增加任何必要依赖或授权。模块仍需以自己的业务规则检查可接受的服务和方法。
 - 不接受 `modules.extensions` 或 `role`。应用通过普通服务方法描述其业务能力，不增设宿主发现通道。旧部署的处理见[迁移说明](management.md#退出旧扩展表)。
