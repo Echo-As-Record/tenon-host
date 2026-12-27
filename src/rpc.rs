@@ -251,19 +251,23 @@ impl Peer {
         self.channel.is_some()
     }
 
-    /// 在提交端点前预留 JSON 成功回执的队列槽位，不能先发成功再尝试发 fd。
-    pub(crate) fn send_pipe(&self, id: u64, reply: &Value, end: BorrowedFd<'_>) -> io::Result<()> {
-        let channel = self
-            .channel
-            .as_ref()
-            .ok_or_else(|| invalid("pipe not enabled"))?;
+    /// 预留成功回执的队列槽位。完成端点交付或撤回后，才能发布回执。
+    pub(crate) fn reserve_reply(&self, reply: &Value) -> io::Result<impl FnOnce() + '_> {
         let data = encode(reply)?;
         let slot = self
             .outgoing
             .try_reserve()
             .map_err(|_| io::ErrorKind::WouldBlock)?;
+        Ok(move || slot.send(Frame::Encoded(data)))
+    }
+    pub(crate) fn send_pipe(&self, id: u64, reply: &Value, end: BorrowedFd<'_>) -> io::Result<()> {
+        let channel = self
+            .channel
+            .as_ref()
+            .ok_or_else(|| invalid("pipe not enabled"))?;
+        let confirm = self.reserve_reply(reply)?;
         channel.deliver(id, end)?;
-        slot.send(Frame::Encoded(data));
+        confirm();
         Ok(())
     }
     pub fn instance(&self) -> &str {

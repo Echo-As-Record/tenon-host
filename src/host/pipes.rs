@@ -150,8 +150,11 @@ impl Host {
             if &offer.creator != id || offer.instance != peer.instance() {
                 return Err(STALE);
             }
-            peer.send(&success(req, json!({}))).map_err(|_| BUSY)?;
+            let confirm = peer
+                .reserve_reply(&success(req, json!({})))
+                .map_err(|_| BUSY)?;
             self.pipes.remove(key);
+            confirm();
         } else {
             if &offer.binding.provider != id || offer.binding.instance != peer.instance() {
                 return Err(STALE);
