@@ -1,0 +1,28 @@
+manifest_version = 1
+
+[package]
+namespace = "demo"
+id = "pipe"
+version = "0.1.0"
+files = ["transfer.py"]
+
+[[modules]]
+id = "source"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./transfer.py"]
+pipe = true
+
+[modules.provides]
+"demo.bytes" = ["1.0"]
+
+[[modules]]
+id = "client"
+version = "0.1.0"
+protocol = "1.0"
+command = ["./transfer.py"]
+pipe = true
+
+[[modules.requires]]
+service = "demo.bytes"
+version = "1.0"
