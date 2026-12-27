@@ -7,7 +7,7 @@
 使用普通用户、Linux 本地文件系统、Bash、Git、rustup、C 链接器和 `/usr/bin/python3`（3.11+）。请在**新的练习目录**操作，不要使用已有部署目录。下面假定 Cargo 使用默认的 `target/` 路径。
 
 ```bash
-git clone --branch dev https://github.com/Echo-As-Record/tenon-host.git host
+git clone --branch dev https://github.com/eupho-project/tenon-host.git host
 HOST="$PWD/host"
 (cd "$HOST" && cargo build --release --locked)
 TENON="$HOST/target/release/tenon"
