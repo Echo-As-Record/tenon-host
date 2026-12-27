@@ -24,7 +24,9 @@ INIT = {
 }
 
 
-class TestSession(unittest.IsolatedAsyncioTestCase):
+class SessionCase(unittest.IsolatedAsyncioTestCase):
+    init = INIT
+
     async def asyncSetUp(self):
         self.reader = asyncio.StreamReader(limit=LIMIT - 1)
         self.peer = Session(self.reader)
@@ -42,7 +44,7 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
         return json.loads(await asyncio.wait_for(self.sent.get(), timeout=2))
 
     async def begin(self):
-        self.feed(INIT)
+        self.feed(self.init)
         task = asyncio.create_task(
             self.peer.run(
                 IDENTITY["id"],
@@ -77,6 +79,15 @@ class TestSession(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(self.peer.snapshot(SERVICE))
         self.assertEqual(self.peer.pending, {})
+
+
+class TestSession(SessionCase):
+    async def test_pipe_requires_opt_in(self):
+        run = await self.activate()
+        with self.assertRaises(RpcError) as error:
+            await self.peer.create_pipe("current", "send")
+        self.assertEqual(error.exception.code, -32008)
+        await self.stop(run)
 
     async def test_framing_and_request_order(self):
         frame = encode({"id": MAX_ID, "method": "test", "params": {"x": "中文"}})
