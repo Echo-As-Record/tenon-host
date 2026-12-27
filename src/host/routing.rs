@@ -61,6 +61,34 @@ impl Host {
         }
     }
 
+    // 普通调用与管道建立/领取使用同一份实时绑定和服务许可。
+    pub(super) fn resolve_binding(
+        &self,
+        id: &ModuleId,
+        binding: &str,
+    ) -> Result<&crate::discovery::Binding, (i32, &'static str)> {
+        let live = self.slots[id]
+            .live
+            .as_ref()
+            .ok_or((-32008, "invalid_state"))?;
+        let b = live
+            .view
+            .binding(live.process.peer.instance(), binding)
+            .ok_or((-32002, "invalid_binding"))?;
+        if self.ready.get(&b.provider) != Some(&b.instance) {
+            return Err((-32001, "service_unavailable"));
+        }
+        if !self.catalog[id].grants.consume.contains(&b.service)
+            || !self.catalog[&b.provider]
+                .grants
+                .provide
+                .contains(&b.service)
+        {
+            return Err((-32003, "permission_denied"));
+        }
+        Ok(b)
+    }
+
     fn admit(
         &mut self,
         id: &ModuleId,
@@ -78,22 +106,9 @@ impl Host {
         if !p["arguments"].is_object() || p.get("caller").is_some() {
             return Err(bad);
         }
-        let b = live
-            .view
-            .binding(&source_instance, p["binding"].as_str().ok_or(bad)?)
-            .ok_or((-32002, "invalid_binding"))?
+        let b = self
+            .resolve_binding(id, p["binding"].as_str().ok_or(bad)?)?
             .clone();
-        if self.ready.get(&b.provider) != Some(&b.instance) {
-            return Err((-32001, "service_unavailable"));
-        }
-        if !self.catalog[id].grants.consume.contains(&b.service)
-            || !self.catalog[&b.provider]
-                .grants
-                .provide
-                .contains(&b.service)
-        {
-            return Err((-32003, "permission_denied"));
-        }
         let ms = match p.get("timeout_ms") {
             None => 30000,
             Some(v) => v.as_u64().ok_or(bad)?.min(30000),

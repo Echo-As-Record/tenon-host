@@ -10,7 +10,15 @@ import re
 import sys
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
+
+# RPC-only modules may bundle this file alone as a package or tenon_sdk.py.
+if TYPE_CHECKING or "__path__" in globals():
+    try:
+        from ._pipe import Delivery, Pipe as Pipe, PipeChannel
+    except ModuleNotFoundError as exc:
+        if exc.name != f"{__name__}._pipe":
+            raise
 
 Frame = dict[str, Any]
 Handler = Callable[[int, Frame], Awaitable[Any]]
@@ -194,6 +202,7 @@ class Session:
         self._broken = False
         self._lock = asyncio.Lock()
         self._transport: asyncio.ReadTransport | None = None
+        self._pipes: PipeChannel | None = None
 
     @classmethod
     async def stdio(cls, **options: Any) -> Self:
@@ -287,7 +296,69 @@ class Session:
         self.refresh({**result, "service": service})
         return self._views[service]
 
+    def _pipe_channel(self) -> PipeChannel:
+        if not self._ready or self._pipes is None or self._pipes.sock.fileno() < 0:
+            raise RpcError(-32008, "not_started")
+        return self._pipes
+
+    async def create_pipe(
+        self, binding: str, direction: str, *, timeout: float = 5
+    ) -> Pipe:
+        """Create a one-way endpoint on an existing binding after Ready."""
+        if direction not in ("send", "receive"):
+            raise ValueError("invalid pipe direction")
+        channel = self._pipe_channel()
+        return await self._request(
+            "tenon.pipe.create",
+            {"binding": _text(binding), "direction": direction},
+            timeout,
+            Delivery(channel, direction == "send"),
+        )
+
+    async def accept_pipe(
+        self,
+        pipe_id: str,
+        *,
+        caller: Frame,
+        service: str,
+        version: str,
+        direction: str,
+        timeout: float = 5,
+    ) -> Pipe:
+        """Match the invoke identity and the contract's creator-relative direction."""
+        if direction not in ("send", "receive") or not isinstance(caller, dict):
+            raise ValueError("invalid pipe caller or direction")
+        channel = self._pipe_channel()
+        _pair(version)
+        expected = {
+            "pipe_id": _text(pipe_id),
+            "caller": {
+                "module": _text(caller.get("module")),
+                "instance": _text(caller.get("instance")),
+            },
+            "service": _text(service),
+            "version": version,
+            "direction": direction,
+        }
+        return await self._request(
+            "tenon.pipe.accept",
+            {"pipe_id": pipe_id},
+            timeout,
+            Delivery(channel, direction == "receive", expected),
+        )
+
+    async def cancel_pipe(self, pipe_id: str) -> None:
+        """Withdraw an offer that has not yet been accepted."""
+        self._pipe_channel()
+        if await self.request("tenon.pipe.cancel", {"pipe_id": _text(pipe_id)}) != {}:
+            raise ValueError("invalid pipe cancellation reply")
+
     async def request(self, method: str, params: Frame, timeout: float = 5) -> Any:
+        return await self._request(method, params, timeout)
+
+    async def _request(
+        self, method: str, params: Frame, timeout: float, delivery: Delivery | None = None
+    ) -> Any:
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be finite and positive")
         if self.stopping.is_set() or self._next > MAX_ID:
@@ -300,12 +371,16 @@ class Session:
             self._ready_id = key
         waiter = asyncio.get_running_loop().create_future()
         self.pending[key] = waiter
+        if delivery:
+            delivery.channel.pending[key] = delivery
         dispatched = False
         try:
             async with asyncio.timeout(timeout):
                 await self.send({"id": key, "method": method, "params": params})
                 dispatched = True
                 reply = await waiter
+                if delivery and "result" in reply:
+                    return await delivery.take(reply["result"])
         except (TimeoutError, asyncio.CancelledError) as exc:
             if dispatched and not self.stopping.is_set() and method != "tenon.ready":
                 # Best effort only. Cancellation cannot extend a deadline indefinitely.
@@ -322,6 +397,9 @@ class Session:
             raise RpcError(-32004, state) from None
         finally:
             self.pending.pop(key, None)
+            if delivery:
+                delivery.channel.pending.pop(key, None)
+                delivery.close()
             # A disconnect may wake the reply while the writer is still unwinding.
             if waiter.done() and not waiter.cancelled():
                 waiter.exception()
@@ -430,11 +508,23 @@ class Session:
                     job.add_done_callback(self._finished)
         finally:
             self.stopping.set()
+            if self._pipes:
+                self._pipes.close()
             for waiter in self.pending.values():
                 if not waiter.done():
                     waiter.set_exception(RpcError(-32007))
 
     def _initialize(self, params: Frame, module: str, version: str) -> None:
+        if "pipe" in params:
+            info = params["pipe"]
+            fd = info.get("fd") if isinstance(info, dict) else None
+            if type(fd) is not int or fd < 3:
+                raise ValueError("invalid pipe channel")
+            os.set_inheritable(fd, False)
+            if "PipeChannel" not in globals() or info.get("version") != "1.0":
+                os.close(fd)
+                raise ValueError("unsupported or missing Tenon Pipe extension")
+            self._pipes = PipeChannel(fd)
         if params["protocol"] != "1.0" or params["module"] != {
             "id": module,
             "version": version,
@@ -477,6 +567,8 @@ class Session:
             await self.send({"id": self._shutdown, "result": {}})
         finally:
             self.stopping.set()
+            if self._pipes:
+                self._pipes.close()
             if self._transport:
                 self._transport.close()
 

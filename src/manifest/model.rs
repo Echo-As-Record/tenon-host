@@ -59,6 +59,8 @@ pub struct ModuleManifest {
     pub command: CommandSpec,
     /// 单次启动预算（毫秒）；未声明时沿用宿主设置。
     pub startup_timeout_ms: Option<u64>,
+    /// 显式使用 Linux Pipe 1.0 端点通道，不授予额外服务许可。
+    pub pipe: bool,
     pub provides: BTreeMap<ServiceId, OfferedVersions>,
     pub requires: Vec<ServiceRequirement>,
     /// 允许部署者补充明确的可选需求；本身不授予任何服务的使用许可。

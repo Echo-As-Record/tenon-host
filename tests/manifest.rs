@@ -16,6 +16,7 @@ fn module(id: &str) -> ModuleManifest {
         protocol: "1.0".parse().unwrap(),
         command: command(&["./bin/calculator"]).unwrap(),
         startup_timeout_ms: None,
+        pipe: false,
         provides: Default::default(),
         requires: vec![],
         allow_additional_requires: false,

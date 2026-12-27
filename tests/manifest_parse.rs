@@ -20,6 +20,20 @@ fn directory_and_text_have_the_same_static_result() {
 }
 
 #[test]
+fn pipe_transport_requires_explicit_boolean_opt_in() {
+    for (field, expected) in [("", false), ("pipe = true", true), ("pipe = false", false)] {
+        let package: PackageManifest = format!("{MINIMAL}{field}").parse().unwrap();
+        assert_eq!(package.modules()[0].pipe, expected);
+    }
+    for value in ["1", "'true'", "[]"] {
+        let error = format!("{MINIMAL}pipe = {value}")
+            .parse::<PackageManifest>()
+            .unwrap_err();
+        assert!(error.to_string().contains("modules[0].pipe"));
+    }
+}
+
+#[test]
 fn startup_timeout_is_an_optional_bounded_integer_per_module() {
     let parse =
         |value: &str| format!("{MINIMAL}startup_timeout_ms = {value}").parse::<PackageManifest>();

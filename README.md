@@ -40,5 +40,6 @@ Tenon 不定义业务账户、数据模型或者用户权限。第一版只承�
 | [Tenon Protocol 1.0 草案](docs/protocol/README.md) | 宿主与模块之间的八种协议方法及完整调用示例 |
 | [设计决策索引](docs/decisions/README.md) | D 系列取舍、T1–T3 交付边界与 P1–P3 源码交付设计 |
 | [开发路线](docs/roadmap.md) | 实现范围、里程碑与验收条件 |
+| [Linux Pipe 扩展](docs/protocol/pipe.md) | 复用 Binding 交付匿名管道，两端直传大文件；含无 SDK 示例 |
 | [Python 模块 SDK](sdk/python/README.md) | Linux / asyncio 的协议 1.0 模块端候选实现，非宿主，也不预设业务权限 |
 | [宿主贡献指南](CONTRIBUTING.md) | 构建、测试、贡献与评审流程 |

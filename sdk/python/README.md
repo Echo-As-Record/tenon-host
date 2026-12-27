@@ -45,6 +45,42 @@ result = await peer.call(binding, "double", {"n": 4}, timeout_ms=3000)
 - 处理器主动抛出 `ServiceError(kind)` 时，仅发送可公开的业务类型，不转发异常正文。调用方捕获 `RpcError`，读取 `code`、`execution` 与可选 `kind`。不可信业务字段不能证明 `not_started`。超时、取消、断连不能推断回滚；SDK 不重试。连接和协议本身失败还可能抛出 I/O 或格式异常，应停止使用该会话。
 - 当前最多 128 个出站等待项、16 个并行业务处理；超额调用不进入业务代码。可用 `Session.stdio(busy_type="demo.math.busy")` 选择契约定义的过载错误。未指定时返回框架错误，当前宿主只透传业务错误，调用方可能收到 `invalid_provider_response`。单帧上限包括 LF，最长 1 MiB。调用默认预算 10 秒，允许 1–30000 毫秒；本地额外保留 1 秒等待宿主终态。写入中断后不再续写可能残缺的字节流。
 
+## 可选的单向 Pipe
+
+双方模块在清单中声明 `pipe = true` 并进入 Ready 后，消费者可用已有绑定创建 Pipe。`direction` 始终从**创建者**看：`"send"` 表示消费者写、提供者读，`"receive"` 则相反。`pipe_id` 是一次性标识，放进服务约定的业务参数，`call` 和 `invoke` 用法不变。不要把端点交给其他进程。
+
+下面的 `upload` 方法约定由消费者发送。让调用与写入并行，否则等到写完才发起调用，或等到调用返回才开始写，都可能互相等待。写完关闭写端，提供者才会看到 EOF。
+
+```python
+async def upload(peer, binding, chunks):
+    with await peer.create_pipe(binding, "send") as pipe:
+        async def send():
+            try:
+                async for chunk in chunks:
+                    await pipe.write(chunk)
+            finally:
+                pipe.close()
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(send())
+            reply = group.create_task(peer.call(binding, "upload", {"pipe_id": pipe.pipe_id}))
+        return reply.result()
+
+# 提供者在核对服务、版本和方法后，从 invoke 处理器调用：
+async def receive_upload(peer, params, consume):
+    with await peer.accept_pipe(
+        params["arguments"]["pipe_id"], caller=params["caller"],
+        service=params["service"], version=params["version"], direction="send",
+    ) as pipe:
+        while chunk := await pipe.read(65536):
+            await consume(chunk)
+```
+
+- `accept_pipe` 必须使用本次 `invoke` 的宿主身份、服务和版本，方向由方法契约指定，不从业务参数读取。SDK 在交付端点前逐项比对，不匹配时关闭端点并抛出 `ValueError`。
+- `create_pipe` 和 `accept_pipe` 返回 `Pipe`，可传 `timeout=5`（默认秒数，覆盖 RPC 与描述符交付）。Host 在 10 秒后回收未接受的 Pipe；若确定不再交付，创建者可提前 `await peer.cancel_pipe(pipe.pipe_id)`。撤回不替代关闭本地端点，也不能撤销已交付的数据。
+- `read(size)` 要求正整数，最多返回 `min(size, 65536)` 字节，`b""` 表示 EOF。`write(data)` 等待空间并写完该缓冲区，返回 `None`。分块传输以限制内存；读写时限另用 `asyncio.timeout` 设置。中断写入可能已有部分数据送出，业务自行约定长度、校验与完成确认，不能把 EOF 或 RPC 成功当成字节完整的证明。
+- 已交付的端点由调用者负责，使用 `with`、`async with` 或在 `finally` 中同步 `close()`。SDK 回收未交付的描述符。未启用 Pipe 或未就绪时，Pipe 请求在本地抛出 `RpcError(-32008)`，普通 RPC 不受影响。
+
 ## 构建和验收
 
 在仓库根执行，输出目录应为新建的临时目录。无需发布到公共索引。
@@ -56,9 +92,9 @@ cmp LICENSE sdk/python/LICENSE
 uv build --out-dir "$OUT/dist" sdk/python
 uv venv --python 3.11 "$OUT/venv"
 uv pip install --no-index --python "$OUT/venv/bin/python" "$OUT"/dist/*.whl
-"$OUT/venv/bin/python" -I -c 'from tenon_sdk import Session, RpcError, ServiceError'
+"$OUT/venv/bin/python" -I -c 'from tenon_sdk import Session, RpcError, ServiceError, Pipe'
 ```
 
-普通应用可以安装 wheel。禁用 `site` 的模块可在构建时从固定修订或已验证的 wheel 提取 [单文件实现](tenon_sdk/__init__.py)，作为 `tenon_sdk.py` 与[许可证](LICENSE)一起装配到私有交付物。不要在模块启动时下载依赖。应用的包白名单、身份、签发或业务错误映射不属于 SDK。
+普通应用可以安装 wheel。禁用 `site` 的模块可在构建时从固定修订或已验证的 wheel 提取整个 [tenon_sdk 包](tenon_sdk/)，连同[许可证](LICENSE)装配到私有交付物。仅使用普通 RPC 的模块仍可只提取[入口文件](tenon_sdk/__init__.py)作为 `tenon_sdk.py`；Pipe 需要包内的 [描述符与读写实现](tenon_sdk/_pipe.py)。不要在模块启动时下载依赖。应用的包白名单、身份、签发或业务错误映射不属于 SDK。
 
-[单元测试](test_tenon_sdk.py)验证协议和异步边界；[宿主测试](../../tests/python_sdk.rs)在临时目录启动两个[独立进程](../../tests/fixtures/sdk_module.py)，验证发现、版本、乱序结果、业务错误、超时恢复和正常关闭。测试不需要外部应用、凭据或现有实例。
+[单元测试](test_tenon_sdk.py)验证协议和异步边界；[Pipe 测试](test_pipe.py)使用真实 Unix 套接字和管道验证乱序交付、身份核对、背压与回收；[宿主测试](../../tests/python_sdk.rs)在临时目录启动两个[独立进程](../../tests/fixtures/sdk_module.py)，验证发现、版本、乱序结果、业务错误、超时恢复和正常关闭。测试不需要外部应用、凭据或现有实例。

@@ -22,6 +22,7 @@ Tenon 让本机上的独立进程通过服务协作。以计算器为例，界�
 | 如何选择提供者？为什么模块一直在 Waiting？ | [服务与生命周期](../architecture/runtime.md) |
 | 如何交付配置？状态和缓存分别写到哪里？ | [配置与资源](configuration.md) |
 | 如何安装、授权、验证和升级？ | [交付与升级](delivery.md) |
+| 大文件如何传输？ | [单向 Pipe 与无 SDK 示例](../protocol/pipe.md) |
 | 其他语言怎样接入？如何处理取消和结果未知？ | [进程协议 1.0](../protocol/README.md) |
 | Python 如何使用异步回调、服务快照和错误类型？ | [Python 模块 SDK](../../sdk/python/README.md) |
 

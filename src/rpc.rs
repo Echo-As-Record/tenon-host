@@ -1,7 +1,13 @@
 //! 单连接传输。按方向递增编号，读写任务不等待业务响应。
 use crate::deployment::{Launch, invalid};
+use crate::pipe::Channel;
 use serde_json::{Value, json};
-use std::{io, process::Stdio, time::Duration};
+use std::{
+    io,
+    os::fd::{AsRawFd, BorrowedFd},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::time::{Instant, timeout_at};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -90,6 +96,7 @@ impl std::ops::Deref for Incoming {
 pub struct Peer {
     pub child: Child,
     launch: Launch,
+    channel: Option<Channel>,
     pub incoming: mpsc::Receiver<io::Result<Incoming>>,
     outgoing: mpsc::Sender<Frame>,
     tasks: [JoinHandle<()>; 2],
@@ -110,13 +117,20 @@ impl Peer {
         Self::spawn_timed(launch, write_timeout, None)
     }
     fn spawn_timed(
-        launch: Launch,
+        mut launch: Launch,
         write_timeout: Duration,
         mut init_deadline: Option<Instant>,
     ) -> io::Result<Self> {
         if launch.context()["protocol"] != "1.0" {
             return Err(invalid("unsupported protocol"));
         }
+        let (channel, child_channel) = if launch.pipe {
+            let (host, child) = Channel::new()?;
+            launch.params["pipe"] = json!({"version":"1.0", "fd":child.as_raw_fd()});
+            (Some(host), Some(child))
+        } else {
+            (None, None)
+        };
         let init = encode(
             &json!({"jsonrpc":"2.0","method":"tenon.initialize","params":launch.context(),"id":1}),
         )?;
@@ -131,9 +145,10 @@ impl Peer {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .process_group(0);
+        let child_fd = child_channel.as_ref().map(AsRawFd::as_raw_fd);
         // SAFETY: fork 后仅执行 Linux 系统调用，保留 exec 错误管道至 exec。
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::syscall(
                     libc::SYS_close_range,
                     3u32,
@@ -143,10 +158,17 @@ impl Peer {
                 {
                     return Err(io::Error::last_os_error());
                 }
+                // 仅为这个子进程保留唯一的扩展通道。父进程和其它模块不清除 CLOEXEC。
+                if let Some(fd) = child_fd
+                    && libc::fcntl(fd, libc::F_SETFD, 0) < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
                 Ok(())
             });
         }
         let mut child = cmd.spawn()?;
+        drop(child_channel);
         let mut input = BufReader::new(child.stdout.take().unwrap());
         let mut output = child.stdin.take().unwrap();
         let (tx, incoming) = mpsc::channel(16);
@@ -218,11 +240,35 @@ impl Peer {
         Ok(Self {
             child,
             launch,
+            channel,
             incoming,
             outgoing,
             tasks: [reader, writer],
             next: 2,
         })
+    }
+    pub(crate) fn supports_pipe(&self) -> bool {
+        self.channel.is_some()
+    }
+
+    /// 预留成功回执的队列槽位。完成端点交付或撤回后，才能发布回执。
+    pub(crate) fn reserve_reply(&self, reply: &Value) -> io::Result<impl FnOnce() + '_> {
+        let data = encode(reply)?;
+        let slot = self
+            .outgoing
+            .try_reserve()
+            .map_err(|_| io::ErrorKind::WouldBlock)?;
+        Ok(move || slot.send(Frame::Encoded(data)))
+    }
+    pub(crate) fn send_pipe(&self, id: u64, reply: &Value, end: BorrowedFd<'_>) -> io::Result<()> {
+        let channel = self
+            .channel
+            .as_ref()
+            .ok_or_else(|| invalid("pipe not enabled"))?;
+        let confirm = self.reserve_reply(reply)?;
+        channel.deliver(id, end)?;
+        confirm();
+        Ok(())
     }
     pub fn instance(&self) -> &str {
         self.launch.params["instance"].as_str().unwrap()
