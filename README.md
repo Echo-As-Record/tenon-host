@@ -14,9 +14,9 @@ cargo run --locked -- --version
 
 用 [`outdated` 检查来源、`upgrade --tracked` 手动替换](docs/developer/delivery.md#检查来源与主动替换)；不自动应用远端变更。
 
-**[P1 本地源码包交付](docs/roadmap.md#源码交付)**：可用清单的 [`files`](docs/architecture/model.md#本地目录的交付范围) 从本地目录选出交付内容。同版替换和降版也用 `upgrade`。模块入口可在初始化前通过 [`TENON_MODULE_CACHE`](docs/developer/configuration.md#资源与持久化) 取得自己的缓存路径。
+**[源码交付与外部应用验证](docs/roadmap.md#源码交付)**：可用清单的 [`files`](docs/architecture/model.md#本地目录的交付范围) 从本地目录选出交付内容。同版替换和降版也用 `upgrade`。模块入口可在初始化前通过 [`TENON_MODULE_CACHE`](docs/developer/configuration.md#资源与持久化) 取得自己的缓存路径。
 
-管理员可选择[绑定受审成品的整包指纹](docs/architecture/management.md#可选整包指纹)。旧安装不会自动获得校验保障。绑定后，实际安装内容与审批不符会被拒绝，已安装的异常包将被隔离。
+本地目录安装可选[整包指纹](docs/architecture/management.md#可选整包指纹)；Git 交付和 `upgrade --tracked` 必须核对目标指纹。旧安装不会自动获得校验保障。绑定后，实际安装内容与审批不符会被拒绝，已安装的异常包将被隔离。
 
 **开发期变更**：模块清单不再接收 `extensions`，业务能力由 Service 描述。已有安装可在不重写程序和审批的情况下升级或卸载；请先看[迁移说明](docs/architecture/management.md#退出旧扩展表)。
 
@@ -38,7 +38,7 @@ Tenon 不定义业务账户、数据模型或者用户权限。第一版只承�
 | [服务与生命周期](docs/architecture/runtime.md) | 服务发现、依赖解析、绑定、进程状态与故障恢复 |
 | [配置、资源与部署管理](docs/architecture/management.md) | 配置、数据归属、权限、安装与升级 |
 | [Tenon Protocol 1.0 草案](docs/protocol/README.md) | 宿主与模块之间的八种协议方法及完整调用示例 |
-| [设计决策索引](docs/decisions/README.md) | D 系列取舍、T1–T3 交付边界与 P1 本地源码包设计 |
+| [设计决策索引](docs/decisions/README.md) | D 系列取舍、T1–T3 交付边界与 P1–P3 源码交付设计 |
 | [开发路线](docs/roadmap.md) | 实现范围、里程碑与验收条件 |
 | [Python 模块 SDK](sdk/python/README.md) | Linux / asyncio 的协议 1.0 模块端候选实现，非宿主，也不预设业务权限 |
 | [宿主贡献指南](CONTRIBUTING.md) | 构建、测试、贡献与评审流程 |

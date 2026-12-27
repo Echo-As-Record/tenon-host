@@ -22,12 +22,12 @@ MVP 不包括包市场、在线依赖求解、自动下载运行时、恶意代�
 
 ## 源码交付
 
-[P1](decisions/README.md#p1--本地源码包交付设计已确认) 已支持本地源码包。以下是验收目标，不是验收记录。P2 已支持 [Git 快照](developer/delivery.md#从-git-安装)和模块启动预算。P3 提供[按来源检查与主动替换](developer/delivery.md#检查来源与主动替换)。P4–P5 是后续计划，不属于当前实现。
+P1–P3 由 Tenon 实现，P4–P5 已在下游模板和 Ear Server 中落地。下表区分宿主能力和外部应用的用法；代码合入开发分支不代表生产发布或在线实例已更新。
 
-| 阶段 | 范围与核对重点 |
+| 阶段 | 已实现的能力与验收边界 |
 |---|---|
-| P1 | 本地目录交付：验证整目录与白名单两种方式下检查、安装、升级的内容和指纹一致，落盘后不重筛；覆盖同版替换、降版、失败恢复及模块启动时的独立缓存路径。 |
-| P2 | 支持通用 Git 仓库来源，固定交付快照并记录来源和对应修订。 |
-| P3 | 由管理员主动发起更新，核对来源与交付指纹。 |
-| P4 | 由模板随包提供 uv，每个模块自行管理运行环境，宿主不负责 Python 依赖。 |
-| P5 | 在应用侧完成 Ear Core 源码交付，不向 Tenon 引入业务语义。 |
+| [P1 · 本地目录](developer/delivery.md#准备成品) | `files` 选择交付内容。按整包指纹检查暂存副本，安装后核验完整目录；同版、降版替换仍需确认兼容性。每个模块在启动前获得独立缓存路径。 |
+| [P2 · Git 来源](developer/delivery.md#从-git-安装) | 读取指定提交，记录来源和修订；可按模块给冷启动设置[有上限的时限](architecture/runtime.md#启动时限)。 |
+| [P3 · 主动更新](developer/delivery.md#检查来源与主动替换) | `outdated` 比较实际交付内容，`upgrade --tracked` 由管理员发起，检查身份、审批和兼容性。没有后台自动切换。 |
+| [P4 · 三模块模板](https://github.com/Echo-As-Record/ear-package-template/tree/25c2c297be6a9d3aa9bc79d115ef70dc51c8dbe4) | 模板递归交付 `modules/`，随包提供 uv，三个模块分别准备缓存。双源码根联调验证任务、授权、账号隔离和重启。 |
+| [P5 · Ear Core](https://github.com/Echo-As-Record/Echo-As-Record/blob/9b1f0d039a7a3d5df1729be2fdaa197e6c9a3ff8/docs/development/tenon.md) | Core 直接从源码根安装和预热，无需旧版装配器。数据库初始化与业务授权由应用管理，不属于宿主安装流程。 |
