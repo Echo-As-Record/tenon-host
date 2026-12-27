@@ -1,6 +1,6 @@
 # 评审草案：服务提供者元信息与软件包交付边界
 
-**状态：分阶段提案，不是已发布的协议或迁移命令。** 基线为 [Tenon 2a120cb](https://github.com/Echo-As-Record/tenon-host/commit/2a120cbbf22b080ad6cc1746eb320067976c1a5d)。T1、T2、T3 是本提案的评审顺序，不替代现有 [M 系列里程碑](../roadmap.md)。每个阶段独立验收；T1 不以部署状态迁移为前提。T1、T2 已合入开发分支，T3 为清单收敛候选。
+**状态：分阶段提案，不是已发布的协议或迁移命令。** 基线为 [Tenon 2a120cb](https://github.com/eupho-project/tenon-host/commit/2a120cbbf22b080ad6cc1746eb320067976c1a5d)。T1、T2、T3 是本提案的评审顺序，不替代现有 [M 系列里程碑](../roadmap.md)。每个阶段独立验收；T1 不以部署状态迁移为前提。T1、T2 已合入开发分支，T3 为清单收敛候选。
 
 ## 目标与边界
 
