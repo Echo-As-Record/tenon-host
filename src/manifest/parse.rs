@@ -184,6 +184,11 @@ fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifes
         };
         LoadError::Invalid { path, source }
     })?;
+    let pipe = match data.remove("pipe") {
+        None => false,
+        Some(Value::Boolean(v)) => v,
+        _ => return Err(field(&format!("{path}.pipe"), "应为布尔值")),
+    };
     let startup_timeout_ms = match data.remove("startup_timeout_ms") {
         None => None,
         Some(Value::Integer(ms)) if ms >= 0 => Some(ms as u64),
@@ -232,6 +237,7 @@ fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifes
         protocol,
         command,
         startup_timeout_ms,
+        pipe,
         provides,
         requires,
         allow_additional_requires,

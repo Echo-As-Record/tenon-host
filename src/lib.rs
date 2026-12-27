@@ -9,5 +9,6 @@ mod integrity;
 pub mod lifecycle;
 pub mod management;
 pub mod manifest;
+mod pipe;
 pub mod rpc;
 pub mod version;

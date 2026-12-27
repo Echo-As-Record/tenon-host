@@ -6,12 +6,14 @@ use crate::{
     integrity::{Approval, LaunchChecks},
     lifecycle::{Instance, Retry, Shutdown, State, reject, success},
 };
+mod pipes;
 mod routing;
 use crate::rpc::Incoming;
 use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
 
 struct Live {
+    pipe_rate: pipes::Rate,
     process: Instance,
     view: View,
     wait_for: std::collections::BTreeSet<ModuleId>,
@@ -50,6 +52,7 @@ pub struct Host {
     slots: BTreeMap<ModuleId, Slot>,
     ready: Ready,
     calls: routing::Calls,
+    pipes: pipes::Pending,
     pub grace: Duration,
     pub startup: Duration,
 }
@@ -78,6 +81,7 @@ impl Host {
             slots,
             ready: Ready::new(),
             calls: Default::default(),
+            pipes: Default::default(),
             grace: Duration::from_secs(10),
             startup: Duration::from_secs(30),
         })
@@ -250,6 +254,7 @@ impl Host {
                 self.fail(&id, e)
             }
         }
+        self.reconcile_pipes();
     }
     pub(crate) fn startup_budget(&self, id: &ModuleId) -> Duration {
         self.catalog[id]
@@ -265,6 +270,7 @@ impl Host {
         view.refresh(e, &self.catalog, &self.ready)?;
         l.params["dependencies"] = view.initial(e)?;
         Ok(Live {
+            pipe_rate: Default::default(),
             process: Instance::start_until(l, deadline, e.module.startup_timeout_ms.is_some())?,
             view,
             drain: None,
@@ -278,6 +284,11 @@ impl Host {
         let Some(req) = v["id"].as_u64() else {
             return Ok(());
         };
+        if let Some(method @ ("tenon.pipe.create" | "tenon.pipe.accept" | "tenon.pipe.cancel")) =
+            v["method"].as_str()
+        {
+            return self.pipe_request(id, req, method, &v["params"]);
+        }
         let live = self.slots[id].live.as_ref().unwrap();
         let reply = match v["method"].as_str() {
             Some("tenon.services") if live.drain.is_some() => reject(req, -32008, "invalid_state"),
@@ -293,6 +304,7 @@ impl Host {
     }
     pub async fn tick(&mut self) {
         self.expire();
+        self.expire_pipes();
         let mut checks = LaunchChecks::default();
         let keys: Vec<_> = self.slots.keys().cloned().collect();
         for id in &keys {
@@ -377,6 +389,7 @@ impl Host {
         tokio::task::yield_now().await;
     }
     pub async fn shutdown(&mut self) {
+        self.pipes.clear();
         let ids: Vec<_> = self.slots.keys().cloned().collect();
         for id in &ids {
             self.drain(id, "host_shutdown");

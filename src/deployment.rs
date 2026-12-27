@@ -157,6 +157,7 @@ impl Root {
  "instance":instance,"config":config,"resources":{"package":package,"data":data,"cache":cache,"runtime":runtime},"dependencies":[]});
         Ok(Launch {
             command,
+            pipe: module.pipe,
             params,
             runtime,
         })
@@ -164,6 +165,7 @@ impl Root {
 }
 
 pub struct Launch {
+    pub(crate) pipe: bool,
     command: Command,
     pub(crate) params: Value,
     runtime: PathBuf,
