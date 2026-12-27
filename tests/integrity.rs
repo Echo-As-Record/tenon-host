@@ -193,7 +193,7 @@ fn no_special_names_and_no_links_in_author_package() {
     let initial = inspect(root, path);
     let hidden = dir.join(".nested");
     fs::create_dir(&hidden).unwrap();
-    fs::write(hidden.join("ear-delivery.json"), b"synthetic").unwrap();
+    fs::write(hidden.join("demo-delivery.json"), b"synthetic").unwrap();
     assert_ne!(inspect(root, path), initial);
     fs::hard_link(dir.join("asset"), hidden.join("copy")).unwrap();
     call(root, &["inspect", path], false);

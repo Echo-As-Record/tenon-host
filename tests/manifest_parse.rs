@@ -187,7 +187,7 @@ fn rejects_business_fields_instead_of_silently_discarding_them() {
         "[modules.extensions.other]\nitems=[{ enabled=true, weight=1.5 }]",
         "[modules.extensions.Bad]",
         "[modules.extensions.'a.b']",
-        "[modules.extensions.ear]\nrole='DO_NOT_ECHO'",
+        "[modules.extensions.sample]\nrole='DO_NOT_ECHO'",
     ] {
         let input = format!("{MINIMAL}{suffix}");
         std::fs::write(tmp.path().join("package.toml"), &input).unwrap();
