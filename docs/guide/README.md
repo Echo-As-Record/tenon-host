@@ -44,6 +44,7 @@
 | 哪些程序一起发布？入口和服务版本怎么写？ | [软件包与模块](../reference/package.md) |
 | 怎么选择提供者？为什么模块一直在 `Waiting`？ | [服务与生命周期](../reference/runtime.md) |
 | 配置放在哪里？如何准备运行环境和保存数据？ | [配置与资源](../reference/configuration.md) |
+| 在 Shell 和宿主控制台中分别输入什么？ | [Tenon 命令行使用指南](command-line.md) |
 | 如何安装、授权、升级和恢复？ | [部署与管理](../reference/deployment.md) |
 | 哪些操作要先停止宿主？参数怎么写？ | [命令行参考](../reference/cli.md) |
 | 用其他语言接入时，进程之间收发什么？ | [Tenon Protocol 1.0](../protocol/README.md) |

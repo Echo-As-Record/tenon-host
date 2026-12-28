@@ -27,11 +27,15 @@ pub(crate) fn owned(path: &Path, directory: bool) -> io::Result<()> {
     }
     Ok(())
 }
-pub(crate) fn directory(path: &Path) -> io::Result<()> {
+pub(crate) fn create_directory(path: &Path) -> io::Result<bool> {
     match DirBuilder::new().mode(0o700).create(path) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-        r => r?,
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
     }
+}
+pub(crate) fn directory(path: &Path) -> io::Result<()> {
+    create_directory(path)?;
     owned(path, true)
 }
 
@@ -52,10 +56,7 @@ fn json_value(v: toml::Value) -> io::Result<Value> {
     })
 }
 fn config(path: &Path) -> io::Result<Value> {
-    match owned(path, false) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(json!({})),
-        r => r?,
-    }
+    owned(path, false)?;
     let mut bytes = Vec::new();
     OpenOptions::new()
         .read(true)
@@ -71,38 +72,96 @@ fn config(path: &Path) -> io::Result<Value> {
     json_value(toml::Value::Table(table))
 }
 
+fn optional_config(path: &Path) -> io::Result<Value> {
+    match config(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({})),
+        result => result,
+    }
+}
+
+const DIRECTORIES: [&str; 8] = [
+    "data", "packages", "config", "cache", "run", "secrets", "state", "logs",
+];
+
 pub struct Root {
     path: PathBuf,
     _lock: File,
     settings: Value,
 }
 impl Root {
-    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        directory(path.as_ref())?;
-        let path = path.as_ref().canonicalize()?;
+    fn locked(path: &Path, require_config: bool) -> io::Result<Self> {
+        // 去掉末尾的 / 和 /.，避免 symlink_metadata 跟随末级链接。
+        let path: PathBuf = path.components().collect();
+        owned(&path, true)?;
+        let path = path.canonicalize()?;
         let lock = File::open(&path)?;
         lock.try_lock()?;
-        let settings = config(&path.join("tenon.toml"))?;
+        let file = path.join("tenon.toml");
+        let settings = if require_config {
+            config(&file)?
+        } else {
+            optional_config(&file)?
+        };
         if settings != json!({}) {
             return Err(invalid("unknown host setting"));
-        }
-        // 管理状态存在后，不把数据盘失联误当成首次部署。
-        let data = path.join("data");
-        if path.join("state/deployment.json").try_exists()? {
-            owned(&data, true)?;
-        } else {
-            directory(&data)?;
-        }
-        for name in [
-            "packages", "config", "cache", "run", "secrets", "state", "logs",
-        ] {
-            directory(&path.join(name))?;
         }
         Ok(Self {
             path,
             _lock: lock,
             settings,
         })
+    }
+
+    /// 供直接使用运行时的库调用方创建资源目录，不建立 CLI 部署记录。
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        create_directory(path.as_ref())?;
+        let root = Self::locked(path.as_ref(), false)?;
+        let installed = root.path.join("state/deployment.json").try_exists()?;
+        for name in DIRECTORIES {
+            let dir = root.path.join(name);
+            if installed && name == "data" {
+                owned(&dir, true)?;
+            } else {
+                directory(&dir)?;
+            }
+        }
+        Ok(root)
+    }
+
+    fn check_directories(&self) -> io::Result<()> {
+        for name in DIRECTORIES {
+            owned(&self.path.join(name), true).map_err(|e| {
+                io::Error::new(e.kind(), format!("invalid root directory {name}: {e}"))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// 普通 CLI 命令只打开已有运行根，不补建失联的目录。部署记录由管理层加载。
+    pub fn open_initialized(path: &Path) -> io::Result<Self> {
+        let root = Self::locked(path, true).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => {
+                invalid("missing root or tenon.toml: use tenon init only for a new, empty root")
+            }
+            _ => e,
+        })?;
+        root.check_directories()?;
+        Ok(root)
+    }
+
+    pub(crate) fn for_init(path: &Path) -> io::Result<Self> {
+        let created = create_directory(path)?;
+        let root = Self::locked(path, false)?;
+        if created && let Some(parent) = root.path.parent() {
+            File::open(parent)?.sync_all()?;
+        }
+        if fs::read_dir(&root.path)?.next().transpose()?.is_some() {
+            return Err(invalid("tenon init requires an empty directory"));
+        }
+        for name in DIRECTORIES {
+            directory(&root.path.join(name))?;
+        }
+        Ok(root)
     }
     pub fn path(&self) -> &Path {
         &self.path
@@ -128,7 +187,7 @@ impl Root {
 
     pub fn prepare(&self, module: &ModuleManifest, package: &Path) -> io::Result<Launch> {
         let id = module.id.as_str();
-        let config = config(&self.path.join("config").join(format!("{id}.toml")))?;
+        let config = optional_config(&self.path.join("config").join(format!("{id}.toml")))?;
         let package = package.canonicalize()?;
         let program = package.join(module.command.program()).canonicalize()?;
         let meta = program.metadata()?;
@@ -171,6 +230,24 @@ pub struct Launch {
     runtime: PathBuf,
 }
 impl Launch {
+    /// 仅显式选择的宿主调用使用；不把代理地址写入配置、协议或部署记录。
+    pub(crate) fn inherit_proxy(&mut self) {
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                self.command.env(key, value);
+            }
+        }
+    }
+
     pub fn context(&self) -> &Value {
         &self.params
     }

@@ -17,11 +17,6 @@ impl PackageManifest {
     pub fn read_from(root: impl AsRef<Path>) -> Result<Self, LoadError> {
         read_text(root.as_ref())?.parse()
     }
-
-    /// 仅供宿主重建已记录的部署。不得用于检查、暂存或接收新的交付物。
-    pub(crate) fn read_installed(root: &Path) -> Result<(Self, bool), LoadError> {
-        Self::parse_text(&read_text(root)?, true)
-    }
 }
 
 fn read_text(root: &Path) -> Result<String, LoadError> {
@@ -49,12 +44,6 @@ impl FromStr for PackageManifest {
     type Err = LoadError;
 
     fn from_str(text: &str) -> Result<Self, LoadError> {
-        Self::parse_text(text, false).map(|(manifest, _)| manifest)
-    }
-}
-
-impl PackageManifest {
-    fn parse_text(text: &str, installed: bool) -> Result<(Self, bool), LoadError> {
         if text.len() > MAX_MANIFEST_BYTES {
             return Err(LoadError::TooLarge);
         }
@@ -102,30 +91,17 @@ impl PackageManifest {
         let files = package.remove("files").map(delivery_paths).transpose()?;
         finish(package, "package.")?;
 
-        let mut legacy = false;
         let modules = modules
             .into_iter()
             .enumerate()
-            .map(|(i, mut value)| {
-                let path = format!("modules[{i}]");
-                if let Some(table) = value.as_table_mut()
-                    && table.contains_key("extensions")
-                {
-                    if !installed {
-                        return Err(LoadError::RemovedExtensions { module: i });
-                    }
-                    discard_legacy_extensions(table, &path)?;
-                    legacy = true;
-                }
-                module(&id, value, &path)
-            })
+            .map(|(i, value)| module(&id, value, &format!("modules[{i}]")))
             .collect::<Result<_, _>>()?;
         let mut manifest =
             Self::new(format, id, version, modules).map_err(|e| invalid("modules", e))?;
         manifest.files = files;
         manifest.name = name;
         manifest.description = description;
-        Ok((manifest, legacy))
+        Ok(manifest)
     }
 }
 
@@ -151,17 +127,6 @@ fn delivery_paths(value: Value) -> Result<Vec<String>, LoadError> {
         }
     }
     Ok(paths)
-}
-
-// 沿用原格式的名称和表校验。只丢弃内存中的旧字段，不重写程序或放宽其他字段。
-fn discard_legacy_extensions(data: &mut Table, path: &str) -> Result<(), LoadError> {
-    for (key, value) in optional_table(data, path, "extensions")? {
-        let ns: Namespace = parse(&key, &format!("{path}.extensions"))?;
-        if !value.is_table() {
-            return Err(field(&format!("{path}.extensions.{ns}"), "扩展必须是表"));
-        }
-    }
-    Ok(())
 }
 
 fn module(package: &PackageId, value: Value, path: &str) -> Result<ModuleManifest, LoadError> {

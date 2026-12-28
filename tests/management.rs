@@ -67,10 +67,11 @@ fn interrupted_switch_resumes_and_preserves_data() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("root");
     let p = &root;
+    ok(p, &["init"]);
     let src = tempfile::tempdir().unwrap();
     let source = src.path().to_str().unwrap();
     package(src.path(), "1.0.0");
-    ok(p, &["install", source, "--approve"]);
+    ok(p, &["install", source, "--yes"]);
     assert!(ok(p, &["status"]).contains("enabled=false"));
     let data = p.join("data").join(ID);
     assert!(!data.join("alive").exists());
@@ -80,10 +81,7 @@ fn interrupted_switch_resumes_and_preserves_data() {
     fs::write(&config, "n=1").unwrap();
     package(src.path(), "2.0.0");
     fs::write(data.join("hold"), "").unwrap();
-    let mut update = cli(p)
-        .args(["upgrade", source, "--approve", "--compatible"])
-        .spawn()
-        .unwrap();
+    let mut update = cli(p).args(["upgrade", source, "--yes"]).spawn().unwrap();
     wait(&data.join("started"));
     assert!(!cli(p).arg("run").output().unwrap().status.success());
     update.kill().unwrap();
@@ -116,14 +114,52 @@ fn interrupted_switch_resumes_and_preserves_data() {
 }
 
 #[test]
+fn unknown_manifest_fields_never_reach_an_installation_or_replace_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init"]);
+    let src = tempfile::tempdir().unwrap();
+    let path = src.path().to_str().unwrap();
+    let state = root.join("state/deployment.json");
+    let reject = |args: &[&str]| {
+        let before = fs::read(&state).unwrap();
+        let output = cli(root).args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("invalid package manifest"));
+        for channel in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(channel).contains("DO_NOT_ECHO"));
+        }
+        assert_eq!(fs::read(&state).unwrap(), before);
+    };
+    let invalid = |version| {
+        package(src.path(), version);
+        let manifest = src.path().join("package.toml");
+        let mut text = fs::read_to_string(&manifest).unwrap();
+        text.push_str("\n[modules.extra]\nvalue='DO_NOT_ECHO'\n");
+        fs::write(manifest, text).unwrap();
+    };
+    invalid("1.0.0");
+    reject(&["inspect", path]);
+    reject(&["install", path, "--yes"]);
+    assert!(ok(root, &["status"]).is_empty());
+    package(src.path(), "1.0.0");
+    ok(root, &["install", path, "--yes"]);
+    invalid("2.0.0");
+    reject(&["upgrade", path, "--yes"]);
+    assert!(ok(root, &["status"]).contains("demo.minimal 1.0.0 integrity=verified"));
+    ok(root, &["uninstall", "demo.minimal"]);
+}
+
+#[test]
 fn isolated_console_and_package_validation() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path();
+    ok(p, &["init"]);
     let src = tempfile::tempdir().unwrap();
     let source = src.path().to_str().unwrap();
     package(src.path(), "1.0.0");
     symlink("/bin/true", src.path().join("link")).unwrap();
-    let install = ["install", source, "--approve"];
+    let install = ["install", source, "--yes"];
     assert!(!cli(p).args(install).output().unwrap().status.success());
     fs::remove_file(src.path().join("link")).unwrap();
     ok(p, &install);
@@ -153,12 +189,10 @@ fn isolated_console_and_package_validation() {
 fn missing_data_is_not_an_installation() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("root");
+    ok(&root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     package(src.path(), "1.0.0");
-    ok(
-        &root,
-        &["install", src.path().to_str().unwrap(), "--approve"],
-    );
+    ok(&root, &["install", src.path().to_str().unwrap(), "--yes"]);
     let data = root.join("data").join(ID);
     fs::write(data.join("sentinel"), "kept").unwrap();
     for path in [&data, &root.join("data")] {
@@ -178,9 +212,10 @@ fn missing_data_is_not_an_installation() {
 fn failed_console_save_never_enables_a_module() {
     let tmp = tempfile::tempdir().unwrap();
     let p = tmp.path();
+    ok(p, &["init"]);
     let src = tempfile::tempdir().unwrap();
     package(src.path(), "1.0.0");
-    ok(p, &["install", src.path().to_str().unwrap(), "--approve"]);
+    ok(p, &["install", src.path().to_str().unwrap(), "--yes"]);
     let mut host = cli(p)
         .arg("run")
         .stdin(Stdio::piped())

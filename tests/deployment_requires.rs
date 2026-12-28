@@ -54,11 +54,12 @@ fn install(root: &Path, name: &str, version: &str, fields: &str, script: &str, o
     )
     .unwrap();
     let path = src.path().to_str().unwrap();
-    if version == "1.0.0" {
-        invoke(root, &["install", path, "--approve"], ok);
+    let command = if version == "1.0.0" {
+        "install"
     } else {
-        invoke(root, &["upgrade", path, "--approve", "--compatible"], ok);
-    }
+        "upgrade"
+    };
+    invoke(root, &[command, path, "--yes"], ok);
 }
 fn apply(root: &Path, body: &str, ok: bool) -> String {
     let file = root.join("input.toml");
@@ -103,6 +104,7 @@ fn opt_in_is_per_module_and_never_changes_the_original() {
 fn invalid_input_does_not_replace_the_last_valid_policy() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
+    invoke(root, &["init"], true);
     install(
         root,
         "gateway",
@@ -144,6 +146,7 @@ fn invalid_input_does_not_replace_the_last_valid_policy() {
 fn explicit_replacement_upgrade_and_reinstallation_do_not_expand_grants() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
+    invoke(root, &["init"], true);
     install(root, "gateway", "1.0.0", "", "", true);
     let state = root.join("state/deployment.json");
     assert!(
@@ -260,6 +263,7 @@ for line in sys.stdin:
 fn static_declaration_dynamic_bindings_with_real_children() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
+    invoke(root, &["init"], true);
     install(root, "gateway", "1.0.0", OPT_IN, CONSUMER, true);
     apply(root, SOURCE, true);
     let data = root.join("data").join(GATEWAY);
@@ -338,6 +342,7 @@ fn static_declaration_dynamic_bindings_with_real_children() {
 fn replacement_is_private_to_the_named_consumer() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
+    invoke(root, &["init"], true);
     for name in ["gateway", "other"] {
         install(root, name, "1.0.0", OPT_IN, "", true);
     }
@@ -370,6 +375,7 @@ fn replacement_is_private_to_the_named_consumer() {
 fn preflight_accounts_for_the_whole_initialize_frame() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
+    invoke(root, &["init"], true);
     install(root, "gateway", "1.0.0", OPT_IN, "", true);
     let state = root.join("state/deployment.json");
     let before = fs::read(&state).unwrap();

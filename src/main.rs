@@ -1,4 +1,4 @@
-use std::{env, process::ExitCode};
+use std::{env, path::Path, process::ExitCode};
 use tenon_host::{deployment::Root, management};
 
 #[tokio::main(flavor = "current_thread")]
@@ -9,15 +9,21 @@ async fn main() -> ExitCode {
         println!("tenon {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    let ["--root", dir, cmd @ ..] = args.as_slice() else {
-        return usage();
+    let (dir, cmd) = match args.as_slice() {
+        ["--root", dir, cmd @ ..] if !dir.is_empty() => (Path::new(dir), cmd),
+        cmd => (Path::new("."), cmd),
     };
-    if cmd.is_empty() {
-        return usage();
-    }
-    let result = match Root::open(dir) {
-        Ok(root) => management::execute(root, cmd).await,
-        Err(e) => Err(e),
+    let result = match cmd {
+        ["help" | "-h" | "--help"] => management::help(None),
+        [name, "-h" | "--help"] | ["help", name] => management::help(Some(name)),
+        ["help", ..] => return usage(),
+        ["init"] => management::init(dir),
+        [] | ["init", ..] => return usage(),
+        [name, ..] if name.starts_with('-') => return usage(),
+        _ => match Root::open_initialized(dir) {
+            Ok(root) => management::execute(root, cmd).await,
+            Err(e) => Err(e),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -28,6 +34,6 @@ async fn main() -> ExitCode {
     }
 }
 fn usage() -> ExitCode {
-    eprintln!("usage: tenon --version | tenon --root DIR COMMAND");
+    eprintln!("usage: tenon --version | tenon help [COMMAND] | tenon [--root DIR] COMMAND");
     ExitCode::from(2)
 }

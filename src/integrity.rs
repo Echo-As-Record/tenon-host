@@ -16,10 +16,10 @@ use tokio::sync::{Semaphore, oneshot};
 
 const PREFIX: &str = "sha256-v1:";
 
-/// 缺失表示旧交付没有内容审批。显式 null 或格式损坏不能静默退回旧模式。
-#[derive(Clone, Default, Serialize)]
+/// 每份部署记录都必须绑定交付指纹；缺失、null 或格式错误均拒绝加载。
+#[derive(Clone, Serialize)]
 #[serde(transparent)]
-pub(crate) struct Approval(Option<String>);
+pub(crate) struct Approval(String);
 
 impl<'de> Deserialize<'de> for Approval {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -37,21 +37,15 @@ impl Approval {
         }) {
             return Err(invalid("expected sha256-v1:<64 lowercase hex digits>"));
         }
-        Ok(Self(Some(text.to_owned())))
+        Ok(Self(text.to_owned()))
     }
 
     pub fn label(&self) -> &str {
-        self.0.as_deref().unwrap_or("unbound")
-    }
-
-    pub fn unbound(&self) -> bool {
-        self.0.is_none()
+        &self.0
     }
 
     pub fn verify(&self, path: &Path) -> io::Result<()> {
-        if let Some(expected) = &self.0
-            && fingerprint(path)? != *expected
-        {
+        if fingerprint(path)? != self.0 {
             return Err(invalid("package fingerprint mismatch"));
         }
         Ok(())

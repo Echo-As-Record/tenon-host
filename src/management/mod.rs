@@ -1,6 +1,9 @@
 //! 仅供系统 CLI 使用。管理记录不进入模块协议。
 mod console;
 mod git;
+mod help;
+mod install;
+mod plan;
 mod requirements;
 mod storage;
 use crate::{
@@ -12,12 +15,14 @@ use crate::{
     manifest::{ModuleManifest, PackageManifest},
     version::SoftwareVersion,
 };
+pub use help::shell as help;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
 };
+pub use storage::init;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +42,6 @@ struct Installed {
     git: Option<git::Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directory: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Approval::unbound")]
     fingerprint: Approval,
     modules: BTreeMap<String, Policy>,
 }
@@ -84,7 +88,6 @@ struct Deployment {
     catalog: Catalog,
     paths: Paths,
     isolated: BTreeSet<String>,
-    legacy: BTreeSet<String>,
 }
 
 impl Deployment {
@@ -98,7 +101,6 @@ impl Deployment {
 impl StateFile {
     fn deployment(&self, root: &Path) -> io::Result<Deployment> {
         let mut isolated = BTreeSet::new();
-        let mut legacy = BTreeSet::new();
         let mut catalog = Catalog::new();
         let mut paths = Paths::new();
         for (id, pkg) in &self.active {
@@ -108,20 +110,16 @@ impl StateFile {
                 let dir = storage::location(root, id, pkg)?;
                 crate::deployment::owned(&dir, true)?;
                 pkg.fingerprint.verify(&dir)?;
-                let (manifest, had_extensions) = storage::installed_manifest(&dir)?;
-                if had_extensions {
-                    legacy.insert(id.clone());
-                }
+                let manifest = storage::installed_manifest(&dir)?;
                 Ok::<_, io::Error>((dir, manifest))
             })();
             let (dir, manifest) = match checked {
                 Ok(pair) => pair,
-                Err(e) if !pkg.fingerprint.unbound() => {
+                Err(e) => {
                     eprintln!("tenon: quarantined {id}: {e}");
                     isolated.insert(id.clone());
                     continue;
                 }
-                Err(e) => return Err(e),
             };
             if manifest.id().as_str() != id
                 || manifest.version.to_string() != pkg.version
@@ -150,7 +148,6 @@ impl StateFile {
             catalog,
             paths,
             isolated,
-            legacy,
         })
     }
     fn change(&mut self, words: &[&str]) -> io::Result<ModuleId> {
@@ -249,7 +246,7 @@ impl Installed {
     // 读取已装记录不应访问来源；只有管理员主动检查或替换时才需要它在线。
     fn source(&self) -> io::Result<Option<Input<'_>>> {
         match (&self.git, &self.directory) {
-            (Some(git), None) if !self.fingerprint.unbound() => {
+            (Some(git), None) => {
                 git.validate()?;
                 Ok(Some(git.input()))
             }
@@ -268,20 +265,38 @@ async fn outdated(root: &Path, state: &StateFile, only: Option<&str>) -> io::Res
         return Err(invalid("unknown package"));
     }
     let mut failed = false;
+    let table = io::stdout().is_terminal() && only.is_none();
+    let mut changed = 0;
+    if table {
+        println!(
+            "{:<28} {:<16} {:<16} STATUS",
+            "PACKAGE", "INSTALLED", "CANDIDATE"
+        );
+    }
     for (id, installed) in &state.active {
         if only.is_some_and(|name| name != id) {
             continue;
         }
         id.parse::<PackageId>()
             .map_err(|_| invalid("invalid package id"))?;
+        let row = |candidate: &str, status: &str| {
+            println!(
+                "{id:<28} {:<16} {candidate:<16} {status}",
+                installed.version
+            );
+        };
         let Some(source) = installed.source()? else {
-            println!("{id} untracked");
+            if table {
+                row("-", "untracked");
+            } else {
+                println!("{id} untracked");
+            }
             continue;
         };
         let check = async {
             let directory = storage::location(root, id, installed)?;
             let actual = crate::integrity::fingerprint(&directory)?;
-            if !installed.fingerprint.unbound() && installed.fingerprint.label() != actual {
+            if installed.fingerprint.label() != actual {
                 return Err(invalid("installed package failed integrity check"));
             }
             let snapshot = source.fetch(root).await?;
@@ -294,6 +309,11 @@ async fn outdated(root: &Path, state: &StateFile, only: Option<&str>) -> io::Res
             } else {
                 "changed"
             };
+            if table {
+                changed += usize::from(next != actual);
+                row(&pkg.version.to_string(), status);
+                return Ok(());
+            }
             println!(
                 "{id} {status} installed={} candidate={} fingerprint={next}",
                 installed.version, pkg.version
@@ -302,7 +322,7 @@ async fn outdated(root: &Path, state: &StateFile, only: Option<&str>) -> io::Res
                 git.describe();
             }
             if next != actual {
-                let (previous, _) = storage::installed_manifest(&directory)?;
+                let previous = storage::installed_manifest(&directory)?;
                 println!("installed declarations:");
                 describe(&previous);
                 println!("candidate declarations:");
@@ -312,9 +332,15 @@ async fn outdated(root: &Path, state: &StateFile, only: Option<&str>) -> io::Res
         }
         .await;
         if let Err(err) = check {
+            if table {
+                row("-", "unavailable");
+            }
             failed = true;
             eprintln!("{id} unavailable: {err}");
         }
+    }
+    if table {
+        println!("Changed packages: {changed}");
     }
     if failed {
         return Err(invalid("could not verify every requested source"));
@@ -322,9 +348,10 @@ async fn outdated(root: &Path, state: &StateFile, only: Option<&str>) -> io::Res
     Ok(())
 }
 
-/// 管理员通过 inspect 审查声明。安装不授予任何能力。
+/// 管理命令只在取得运行根独占锁后执行。
 pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
     let base = root.path();
+    let mut state = storage::load(base)?;
     if let ["inspect", args @ ..] = args {
         let (source, rest) = Input::parse(args)?;
         if !rest.is_empty() {
@@ -345,26 +372,18 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
             [id] => Some(*id),
             _ => return Err(invalid("expected outdated [PACKAGE]")),
         };
-        // 不回收历史版本、不写入 seen 或候选，不初始化空根的部署记录。
-        if !base.join("state/deployment.json").try_exists()?
-            && std::fs::read_dir(base.join("packages"))?.next().is_none()
-        {
-            return if only.is_some() {
-                Err(invalid("unknown package"))
-            } else {
-                Ok(())
-            };
-        }
-        return outdated(base, &storage::load(base)?, only).await;
+        return outdated(base, &state, only).await;
     }
-    let mut state = storage::load(base)?;
     storage::collect(base, &mut state)?;
     let Deployment {
         catalog: old,
         paths,
         isolated,
-        legacy,
     } = state.deployment(base)?;
+    let launch = matches!(
+        args,
+        ["run" | "recover"] | ["run" | "recover", "--inherit-proxy"]
+    );
     if let Some(up) = &state.pending {
         let current = state
             .active
@@ -374,7 +393,7 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
             return Err(invalid("invalid upgrade journal"));
         }
         storage::location(base, &up.package, &up.previous)?;
-        if !matches!(args, ["status"] | ["recover"] | ["run"]) {
+        if !launch && args != ["status"] {
             return Err(invalid("pending verification: recover first"));
         }
     }
@@ -382,166 +401,8 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
         ["set-requires", name, source] => {
             state.set_requires(&root, name, Path::new(source))?;
         }
-        ["pin", id, "--approve", "--expected-fingerprint", approved] => {
-            let pkg = state
-                .active
-                .get_mut(*id)
-                .ok_or(invalid("unknown package"))?;
-            if !pkg.fingerprint.unbound() {
-                return Err(invalid("already bound; use an approved upgrade"));
-            }
-            let approval = Approval::parse(approved)?;
-            approval.verify(&storage::location(base, id, pkg)?)?;
-            pkg.fingerprint = approval;
-            storage::save(base, &state)?;
-        }
         [action @ ("install" | "upgrade"), args @ ..] => {
-            let upgrade = *action == "upgrade";
-            let (source, tracked, rest) = match args {
-                ["--tracked", id, rest @ ..] if upgrade => {
-                    let prior = state.active.get(*id).ok_or(invalid("unknown package"))?;
-                    let source = prior
-                        .source()?
-                        .ok_or(invalid("package has no recorded source"))?;
-                    (source, Some(*id), rest)
-                }
-                _ => {
-                    let (source, rest) = Input::parse(args)?;
-                    (source, None, rest)
-                }
-            };
-            let rest = match (upgrade, rest) {
-                (false, ["--approve", r @ ..]) | (true, ["--approve", "--compatible", r @ ..]) => r,
-                _ => return Err(invalid("expected --approve and, for upgrade, --compatible")),
-            };
-            let approval = match rest {
-                [] => Approval::default(),
-                ["--expected-fingerprint", value] => Approval::parse(value)?,
-                _ => return Err(invalid("expected --expected-fingerprint VALUE")),
-            };
-            if (tracked.is_some() || matches!(source, Input::Git(..))) && approval.unbound() {
-                return Err(invalid(
-                    "Git or tracked delivery requires --expected-fingerprint",
-                ));
-            }
-            let snapshot = source.fetch(base).await?;
-            if let Some(id) = tracked {
-                let (pkg, fp) = storage::inspect(snapshot.path())?;
-                if pkg.id().as_str() != id {
-                    return Err(invalid("source package ID changed"));
-                }
-                if fp != approval.label() {
-                    return Err(invalid("package fingerprint mismatch"));
-                }
-                if !isolated.contains(id) {
-                    let prior = &state.active[id];
-                    let same = if prior.fingerprint.unbound() {
-                        crate::integrity::fingerprint(&storage::location(base, id, prior)?)? == fp
-                    } else {
-                        prior.fingerprint.label() == fp
-                    };
-                    if same {
-                        // 比较不是批准：未绑定的记录仍需显式 pin。
-                        println!("{id} unchanged fingerprint={fp}");
-                        return Ok(());
-                    }
-                }
-            }
-            let directory = match &snapshot {
-                Snapshot::Directory(dir) => Some(dir.canonicalize()?),
-                Snapshot::Git(_) => None,
-            };
-            let (pkg, token, guard) = storage::stage(base, snapshot.path(), &approval)?;
-            if tracked.is_some_and(|id| pkg.id().as_str() != id) {
-                return Err(invalid("source package ID changed"));
-            }
-            let git = snapshot.origin().cloned();
-            drop(snapshot);
-            describe(&pkg);
-            let id = pkg.id().to_string();
-            let prior = state.active.get(&id);
-            if upgrade != prior.is_some() {
-                return Err(invalid(
-                    "install requires absent package, upgrade requires installed package",
-                ));
-            }
-            if approval.unbound() && prior.is_some_and(|p| !p.fingerprint.unbound()) {
-                return Err(invalid("bound package requires --expected-fingerprint"));
-            }
-            let mut added = BTreeSet::new();
-            let mut modules = BTreeMap::new();
-            for m in pkg.modules() {
-                let mut policy = Policy::default();
-                if let Some(previous) = prior.and_then(|p| p.modules.get(m.id.as_str())) {
-                    // 无法核对旧契约时，替换包必须从停用、无授权重新开始。
-                    let Some(original) = old.get(&m.id).map(|e| &e.module) else {
-                        root.check_data(m)?;
-                        modules.insert(m.id.to_string(), policy);
-                        continue;
-                    };
-                    policy = previous.clone();
-                    policy.provide.retain(|s| {
-                        original
-                            .provides
-                            .iter()
-                            .any(|(k, v)| k.as_str() == s && m.provides.get(k) == Some(v))
-                    });
-                    // 补充项若与新版声明冲突或模块取消许可，要求先显式清理，拒绝隐式转成包内授权。
-                    let effective = policy.effective(m)?;
-                    policy.retain_consume(original, &effective);
-                } else {
-                    added.insert(m.id.clone());
-                }
-                modules.insert(m.id.to_string(), policy);
-            }
-            if let Some(previous) = prior {
-                // 同版替换和降版也走同一份兼容确认、审批与恢复日志。
-                if previous
-                    .modules
-                    .iter()
-                    .any(|(m, p)| p.enabled && !modules.contains_key(m))
-                {
-                    return Err(invalid("disable removed modules first"));
-                }
-                storage::check_retirement(base, &id, previous)?;
-                state.pending = Some(Upgrade {
-                    package: id.clone(),
-                    previous: previous.clone(),
-                });
-            }
-            state.active.insert(
-                id.clone(),
-                Installed {
-                    version: pkg.version.to_string(),
-                    token,
-                    fingerprint: approval,
-                    git,
-                    directory,
-                    modules,
-                },
-            );
-            let deployment = state.deployment(base)?;
-            let new = &deployment.catalog;
-            if deployment.isolated.contains(&id) {
-                return Err(invalid("staged package failed integrity check"));
-            }
-            protect(&old, new)?;
-            let waiting = blocked(new);
-            for m in pkg.modules() {
-                if waiting.contains_key(&m.id) {
-                    return Err(invalid("resolve pending dependencies before upgrading"));
-                }
-                if added.contains(&m.id) {
-                    root.initialize_data(m)?;
-                }
-                requirements::preflight(&root, &new[&m.id].module, &deployment.paths[&m.id])?;
-            }
-            // rename 已成功而 fsync 失败时也不能移除可能已经生效的程序。
-            guard.keep();
-            storage::save(base, &state)?;
-            if upgrade {
-                return console::run(root, state, deployment.catalog, deployment.paths, true).await;
-            }
+            return install::apply(root, state, old, &isolated, *action == "upgrade", args).await;
         }
         ["uninstall", id] | ["uninstall", id, "--cascade"] => {
             let removed = state.active.remove(*id).ok_or(invalid("unknown package"))?;
@@ -553,18 +414,24 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
             storage::save(base, &state)?;
             storage::collect(base, &mut state)?;
         }
-        ["run"] | ["recover"] => {
+        _ if launch => {
             if args[0] == "recover" && state.pending.is_none() {
                 return Ok(());
             }
-            return console::run(root, state, old, paths, args[0] == "recover").await;
+            return console::run(
+                root,
+                state,
+                old,
+                paths,
+                args[0] == "recover",
+                args.len() == 2,
+            )
+            .await;
         }
         ["status"] => {
             for (id, p) in &state.active {
                 let status = if isolated.contains(id) {
                     "quarantined"
-                } else if p.fingerprint.unbound() {
-                    "unbound"
                 } else {
                     "verified"
                 };
@@ -577,9 +444,6 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
                     source.describe();
                 } else if let Some(path) = &p.directory {
                     println!("directory={path:?}");
-                }
-                if legacy.contains(id) {
-                    println!("{id} legacy_extensions=true");
                 }
             }
             if let Some(u) = &state.pending {

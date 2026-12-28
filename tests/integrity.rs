@@ -1,4 +1,4 @@
-//! 通过管理 CLI 核验可选交付审批、隔离与重启。所有写入只发生在临时根中。
+//! 通过管理 CLI 核验交付指纹、隔离与重启。所有写入只发生在临时根中。
 mod common;
 use std::{
     fs,
@@ -70,13 +70,7 @@ fn install(root: &Path, src: &Path) -> String {
     let digest = inspect(root, path);
     ok(
         root,
-        &[
-            "install",
-            path,
-            "--approve",
-            "--expected-fingerprint",
-            &digest,
-        ],
+        &["install", path, "--yes", "--expected-fingerprint", &digest],
     );
     digest
 }
@@ -134,18 +128,13 @@ impl Drop for Running {
 fn approval_covers_contents_relative_paths_and_execution_not_source_location() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     let path = src.path().to_str().unwrap();
     package(src.path(), "speech", "1.0.0", "");
     let asset = src.path().join("asset");
     let digest = inspect(root, path);
-    let args = [
-        "install",
-        path,
-        "--approve",
-        "--expected-fingerprint",
-        &digest,
-    ];
+    let args = ["install", path, "--yes", "--expected-fingerprint", &digest];
     let renamed = src.path().join("同内容");
     fs::rename(&asset, &renamed).unwrap();
     assert_ne!(digest, inspect(root, path));
@@ -161,7 +150,7 @@ fn approval_covers_contents_relative_paths_and_execution_not_source_location() {
     for bad in ["", "sha256-v1:", "SHA256-V1:abc", &digest.to_uppercase()] {
         call(
             root,
-            &["install", path, "--approve", "--expected-fingerprint", bad],
+            &["install", path, "--yes", "--expected-fingerprint", bad],
             false,
         );
     }
@@ -186,6 +175,7 @@ fn approval_covers_contents_relative_paths_and_execution_not_source_location() {
 fn no_special_names_and_no_links_in_author_package() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     let dir = src.path();
     let path = dir.to_str().unwrap();
@@ -212,6 +202,7 @@ fn select(dir: &Path, files: &str) {
 fn delivery_is_a_union_and_installed_integrity_is_not_filtered() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     let dir = src.path();
     let path = dir.to_str().unwrap();
@@ -237,7 +228,7 @@ fn delivery_is_a_union_and_installed_integrity_is_not_filtered() {
         &[
             "install",
             path,
-            "--approve",
+            "--yes",
             "--expected-fingerprint",
             &approved,
         ],
@@ -271,40 +262,10 @@ fn delivery_is_a_union_and_installed_integrity_is_not_filtered() {
 }
 
 #[test]
-fn pin_checks_the_whole_installed_directory_even_with_files() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let src = tempfile::tempdir().unwrap();
-    let dir = src.path();
-    let path = dir.to_str().unwrap();
-    package(dir, "minimal", "1.0.0", "");
-    select(dir, "'worker'");
-    let fp = inspect(root, path);
-    ok(root, &["install", path, "--approve"]);
-    let dest = installed(root, "demo.minimal");
-    assert!(dest.join("package.toml").exists());
-    assert!(!dest.join("asset").exists());
-    fs::set_permissions(&dest, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(dest.join(".extra"), b"unexpected").unwrap();
-    call(
-        root,
-        &[
-            "pin",
-            "demo.minimal",
-            "--approve",
-            "--expected-fingerprint",
-            &fp,
-        ],
-        false,
-    );
-    assert!(ok(root, &["status"]).contains("integrity=unbound"));
-    ok(root, &["uninstall", "demo.minimal"]);
-}
-
-#[test]
 fn invalid_selections_never_publish_or_create_data() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     let dir = src.path();
     let path = dir.to_str().unwrap();
@@ -328,75 +289,48 @@ fn invalid_selections_never_publish_or_create_data() {
     ] {
         select(dir, list);
         call(root, &["inspect", path], false);
-        call(root, &["install", path, "--approve"], false);
+        call(root, &["install", path, "--yes"], false);
     }
     fs::remove_file(dir.join("sub/link")).unwrap();
     select(dir, "'worker', 'sub/', 'sub/missing'");
     call(root, &["inspect", path], false);
-    call(root, &["install", path, "--approve"], false);
+    call(root, &["install", path, "--yes"], false);
     assert!(ok(root, &["status"]).is_empty());
     assert_eq!(fs::read_dir(root.join("packages")).unwrap().count(), 0);
     assert!(!root.join("data/demo.minimal.worker").exists());
 }
 
 #[test]
-fn legacy_pin_requires_external_approval_and_binding_cannot_be_dropped() {
+fn install_and_upgrade_bind_the_delivery_without_an_expected_fingerprint() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     let path = src.path().to_str().unwrap();
     package(src.path(), "a", "1.0.0", "");
     let old = inspect(root, path);
-    ok(root, &["install", path, "--approve"]);
-    assert!(ok(root, &["status"]).contains("integrity=unbound"));
+    ok(root, &["install", path, "--yes"]);
+    assert!(ok(root, &["status"]).contains(&format!("integrity=verified fingerprint={old}")));
     let state = root.join("state/deployment.json");
     let before = fs::read(&state).unwrap();
-    assert!(!String::from_utf8_lossy(&before).contains("fingerprint"));
     package(src.path(), "a", "2.0.0", "");
     let new = inspect(root, path);
-    call(
-        root,
-        &["pin", "demo.a", "--approve", "--expected-fingerprint", &new],
-        false,
+    assert_ne!(old, new);
+    assert!(
+        call(
+            root,
+            &["upgrade", path, "--yes", "--expected-fingerprint", &old],
+            false
+        )
+        .contains("fingerprint mismatch")
     );
     assert_eq!(fs::read(&state).unwrap(), before);
-    ok(
-        root,
-        &["pin", "demo.a", "--approve", "--expected-fingerprint", &old],
-    );
-    let pinned = fs::read(&state).unwrap();
-    call(
-        root,
-        &["pin", "demo.a", "--approve", "--expected-fingerprint", &new],
-        false,
-    );
-    call(root, &["upgrade", path, "--approve", "--compatible"], false);
-    call(
-        root,
-        &[
-            "upgrade",
-            path,
-            "--approve",
-            "--compatible",
-            "--expected-fingerprint",
-            &old,
-        ],
-        false,
-    );
-    assert_eq!(fs::read(&state).unwrap(), pinned);
-    ok(
-        root,
-        &[
-            "upgrade",
-            path,
-            "--approve",
-            "--compatible",
-            "--expected-fingerprint",
-            &new,
-        ],
-    );
+    ok(root, &["upgrade", "demo.a", "--yes"]);
     let status = ok(root, &["status"]);
-    assert!(status.contains(&new) && !status.contains(&old));
+    assert!(status.contains(&format!("2.0.0 integrity=verified fingerprint={new}")));
+    assert!(!status.contains(&old));
+    change(&installed(root, "demo.a").join("asset"), b"unexpected");
+    assert!(ok(root, &["status"]).contains(&format!("integrity=quarantined fingerprint={new}")));
     ok(root, &["uninstall", "demo.a"]);
 }
 
@@ -404,6 +338,7 @@ fn legacy_pin_requires_external_approval_and_binding_cannot_be_dropped() {
 fn bad_package_never_supplies_a_manifest_and_healthy_peers_keep_running() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     for (name, extra) in [
         ("a", "[modules.provides]\n'demo.x'=['1.0']"),
@@ -456,14 +391,7 @@ fn bad_package_never_supplies_a_manifest_and_healthy_peers_keep_running() {
     let fp = inspect(root, path);
     ok(
         root,
-        &[
-            "upgrade",
-            path,
-            "--approve",
-            "--compatible",
-            "--expected-fingerprint",
-            &fp,
-        ],
+        &["upgrade", path, "--yes", "--expected-fingerprint", &fp],
     );
     let status = ok(root, &["status"]);
     assert!(
@@ -478,6 +406,7 @@ fn bad_package_never_supplies_a_manifest_and_healthy_peers_keep_running() {
 fn automatic_restart_checks_again_after_a_live_package_changes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     package(src.path(), "a", "1.0.0", "");
     let script=WORKER.replace(
@@ -512,6 +441,7 @@ fn automatic_restart_checks_again_after_a_live_package_changes() {
 fn replacement_ignores_version_order_not_approval_or_service_changes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     let path = src.path().to_str().unwrap();
     let id = "demo.minimal.worker";
@@ -543,30 +473,19 @@ fn replacement_ignores_version_order_not_approval_or_service_changes() {
         let upgrade = |fp: &str, pass| {
             call(
                 root,
-                &[
-                    "upgrade",
-                    path,
-                    "--approve",
-                    "--compatible",
-                    "--expected-fingerprint",
-                    fp,
-                ],
+                &["upgrade", path, "--yes", "--expected-fingerprint", fp],
                 pass,
             )
         };
-        call(
-            root,
-            &[
-                "upgrade",
-                path,
-                "--approve",
-                "--expected-fingerprint",
-                &next,
-            ],
-            false,
+        assert!(
+            call(
+                root,
+                &["upgrade", path, "--expected-fingerprint", &next],
+                false
+            )
+            .contains("--yes")
         );
-        call(root, &["upgrade", path, "--approve", "--compatible"], false);
-        upgrade(&digest, false);
+        assert!(upgrade(&digest, false).contains("fingerprint mismatch"));
         assert_eq!(ok(root, &["status"]), before);
         upgrade(&next, true);
         let after = ok(root, &["status"]);
@@ -585,6 +504,7 @@ fn replacement_ignores_version_order_not_approval_or_service_changes() {
 fn interrupted_same_version_upgrade_keeps_both_approvals_until_verified() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     let path = src.path().to_str().unwrap();
     for name in ["other", "target"] {
@@ -604,14 +524,7 @@ fn interrupted_same_version_upgrade_keeps_both_approvals_until_verified() {
     let next = inspect(root, path);
     call(
         root,
-        &[
-            "upgrade",
-            path,
-            "--approve",
-            "--compatible",
-            "--expected-fingerprint",
-            &next,
-        ],
+        &["upgrade", path, "--yes", "--expected-fingerprint", &next],
         false,
     );
     let state = root.join("state/deployment.json");
@@ -650,19 +563,30 @@ fn interrupted_same_version_upgrade_keeps_both_approvals_until_verified() {
 }
 
 #[test]
-fn invalid_saved_digest_does_not_turn_into_an_unbound_package() {
+fn missing_or_invalid_saved_fingerprint_prevents_state_load() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     package(src.path(), "a", "1.0.0", "");
     install(root, src.path());
     let state = root.join("state/deployment.json");
     let original = fs::read(&state).unwrap();
-    let mut doc: serde_json::Value = serde_json::from_slice(&original).unwrap();
-    for value in [serde_json::Value::Null, serde_json::json!("incomplete")] {
-        doc["active"]["demo.a"]["fingerprint"] = value;
-        fs::write(&state, serde_json::to_vec(&doc).unwrap()).unwrap();
+    for value in [
+        None,
+        Some(serde_json::Value::Null),
+        Some(serde_json::json!("incomplete")),
+    ] {
+        let mut doc: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        let record = doc["active"]["demo.a"].as_object_mut().unwrap();
+        assert!(record.remove("fingerprint").is_some());
+        if let Some(value) = value {
+            record.insert("fingerprint".into(), value);
+        }
+        let damaged = serde_json::to_vec(&doc).unwrap();
+        fs::write(&state, &damaged).unwrap();
         assert!(call(root, &["status"], false).contains("corrupt installation state"));
+        assert_eq!(fs::read(&state).unwrap(), damaged);
     }
     fs::write(state, original).unwrap();
     ok(root, &["uninstall", "demo.a"]);
@@ -672,6 +596,7 @@ fn invalid_saved_digest_does_not_turn_into_an_unbound_package() {
 fn a_multi_module_package_is_checked_as_one_unit_on_every_enable() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     package(
         src.path(),
@@ -725,6 +650,7 @@ fn a_multi_module_package_is_checked_as_one_unit_on_every_enable() {
 fn quarantine_does_not_journal_an_unsafe_cleanup_target() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
+    ok(root, &["init"]);
     let src = tempfile::tempdir().unwrap();
     package(src.path(), "a", "1.0.0", "");
     install(root, src.path());
@@ -742,14 +668,7 @@ fn quarantine_does_not_journal_an_unsafe_cleanup_target() {
     let fp = inspect(root, path);
     call(
         root,
-        &[
-            "upgrade",
-            path,
-            "--approve",
-            "--compatible",
-            "--expected-fingerprint",
-            &fp,
-        ],
+        &["upgrade", path, "--yes", "--expected-fingerprint", &fp],
         false,
     );
     assert_eq!(fs::read(&state).unwrap(), before);

@@ -115,14 +115,14 @@
 [提案基线 2a120cb](https://github.com/eupho-project/tenon-host/commit/2a120cbbf22b080ad6cc1746eb320067976c1a5d)和[原设计记录及单实例维护流程](https://github.com/eupho-project/tenon-host/blob/bc606822dff2cfaf3e218c6667449d722e538af3/docs/decisions/provider-metadata-and-package-integrity.md)保留历史上下文。三个阶段均已合入 `dev`，不代表正式发布。
 
 - [T1 · 公开提供者元信息](https://github.com/eupho-project/tenon-host/pull/15)。同一个 `1.2` 服务可以由不同软件版本实现。复用[绑定快照](../protocol/README.md#初始化与服务发现)交付模块版本和展示文字，避免额外发现通道；不从包继承，也不增加可见性。展示文字对获准消费者公开，不能含秘密，不能用于授权。协议仍为 1.0，Python SDK 允许旧快照缺字段；严格拒绝新键的消费者需先适配。新增元信息也计入整帧限额。见[快照回归](../../tests/discovery.rs)。
-- [T2 · 绑定受审成品](https://github.com/eupho-project/tenon-host/pull/16)。版本号相同不等于文件相同，按包绑定[批准指纹](../reference/deployment.md#可选整包指纹)并隔离异常包，避免让所有旧安装同时迁移。代价是启动核验需要读取程序文件；覆盖范围不包含解释器、外部模型或业务数据。指纹不作为发布者身份证明，也不进入消费者快照。见[完整性回归](../../tests/integrity.rs)。
-- [T3 · 从新交付移除通用扩展表](https://github.com/eupho-project/tenon-host/pull/17)。通过获准服务协商业务角色，不让宿主解释 `role` 或转发 `modules.extensions`。`allow_additional_requires` 仍是宿主选项。开发期保留 `manifest_version = 1`，但旧源包及直接构造 `ModuleManifest` 的调用者需要适配。只在重建已安装部署时读取合法旧表，避免无法升级或卸载；不重写原文件或审批。见[退出旧扩展表](../reference/deployment.md#退出旧扩展表)和[存量回归](../../tests/legacy_manifest.rs)。
+- [T2 · 绑定受审成品](https://github.com/eupho-project/tenon-host/pull/16)。版本号相同不等于文件相同。每份安装记录都保存[批准指纹](../reference/deployment.md#整包指纹)，宿主隔离核验失败的程序。代价是启动核验需要读取程序文件；覆盖范围不包含解释器、外部模型或业务数据。指纹不作为发布者身份证明，也不进入消费者快照。见[完整性回归](../../tests/integrity.rs)。
+- [T3 · 清单与业务契约分离](https://github.com/eupho-project/tenon-host/pull/17)。应用通过获准服务协商业务角色，宿主只解释[清单规定的字段](../reference/package.md#软件包描述格式)。候选包和已安装包都拒绝未知字段。`allow_additional_requires` 控制是否接受部署补充依赖。
 
 上线前须在隔离副本验证旧消费者、回调和撤权，先处理待验证的升级，再停写并核对成套备份。切换后用合成数据复核服务调用、重启和历史读取。不要并发运行新旧写者；失败后已有新增写入时要先对账。详见[备份与恢复边界](../reference/deployment.md#备份与恢复边界)。
 
 ### P1 · 本地源码包交付
 
-- **交付范围**：用可选的 [`package.files`](../reference/package.md#本地目录的交付范围) 从工作树选择成品，避免把开发文件一并安装。选择只发生在交付时，不能用它从[落盘校验](../architecture/management.md#可选整包指纹)中隐藏多余文件。
+- **交付范围**：用可选的 [`package.files`](../reference/package.md#本地目录的交付范围) 从工作树选择成品，避免把开发文件一并安装。选择只发生在交付时，不能用它从[落盘校验](../architecture/management.md#整包指纹)中隐藏多余文件。
 - **替换程序**：版本号既不能证明内容一致，也不能证明数据兼容。[升级](../architecture/management.md#安装升级与恢复)不要求版本递增，同版和降版仍走原有审批及恢复流程。
 - **启动环境**：为入口提前提供[模块缓存目录](../reference/configuration.md#资源与持久化)，让模块自行准备运行环境，不引入包级缓存或安装钩子。P1–P3 的实现与下游验收范围见[源码交付路线](../roadmap.md#源码交付)。
 
@@ -133,4 +133,12 @@
 
 ### P3 · 主动检查和替换
 
-`outdated` 只读比较交付指纹，不把提交移动或版本大小当作部署决定。只保留一个替换命令 `upgrade`：显式给候选，或通过 `--tracked` 重取已有来源。后者必须核对指定包 ID 与新的审批值；无变更时不重建运行实例。来源不可达不影响已安装模块的启动。[操作和异常语义](../reference/deployment.md#检查来源与主动替换)。
+`outdated` 只读比较交付指纹，不把提交移动或版本大小当作部署决定。替换时可显式指定候选，或用 `upgrade PACKAGE` 从记录的来源重取并核对包 ID。后者在程序正常且内容未变时不重建实例。来源不可达不影响已安装模块的启动。见[检查来源与主动替换](../reference/deployment.md#检查来源与主动替换)。
+
+### CLI T1–T8 · 运行根与交互式管理
+
+- 默认使用当前目录，减少重复指定路径；[显式初始化](../reference/cli.md#init)避免在错误目录里悄悄创建部署。`tenon.toml` 是必需的运行根标记，预留给宿主设置。缺少标记时报错，不自动接管已有目录。
+- [命令帮助](../reference/cli.md#help)不依赖运行根，部署前和运行中都能查。控制台只解释当前可用的命令，避免把离线操作当作在线指令。
+- [安装和升级](../reference/cli.md#安装与升级确认)在终端一次确认，自动化用 `--yes`。两者都绑定本次快照，可另用 `--expected-fingerprint` 限定已审阅的内容。来源和版本不能代替指纹。
+- [批量授权和启用](../reference/cli.md#install)是独立的安装选项，不改变默认权限。保存普通许可而非永久通配规则，代价是同一服务的其他模块也可能连通。
+- [代理变量](../reference/configuration.md#启动环境与缓存)只按次显式传给模块，方便准备环境，又不必继承整个宿主环境。

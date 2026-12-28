@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     delivery::{self, Selection},
-    deployment::{directory, owned},
+    deployment::{create_directory, owned},
     integrity::selected_fingerprint,
 };
 use std::{
@@ -38,26 +38,44 @@ pub(super) fn save(root: &Path, state: &StateFile) -> io::Result<()> {
     sync(&dir)?;
     sync(root)
 }
+
+/// 在同一把根锁内完成校验和持久化，最后才创建宿主配置作为初始化标记。
+pub fn init(path: &Path) -> io::Result<()> {
+    let root = Root::for_init(path)?;
+    let base = root.path();
+    let empty = StateFile {
+        format: 1,
+        active: BTreeMap::new(),
+        pending: None,
+        garbage: vec![],
+    };
+    save(base, &empty)?;
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(base.join("tenon.toml"))?
+        .sync_all()?;
+    sync(base)?;
+    println!("initialized {}", base.display());
+    Ok(())
+}
+
 pub(super) fn load(root: &Path) -> io::Result<StateFile> {
     let path = root.join("state/deployment.json");
-    match owned(&path, false) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if fs::read_dir(root.join("packages"))?.next().is_some() {
-                return Err(invalid("missing installation state"));
-            }
-            let empty = StateFile {
-                format: 1,
-                active: BTreeMap::new(),
-                pending: None,
-                garbage: vec![],
-            };
-            save(root, &empty)?;
-            return Ok(empty);
+    owned(&path, false).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => {
+            invalid("missing installation state: restore state/deployment.json")
         }
-        r => r?,
-    }
+        _ => e,
+    })?;
     let mut bytes = vec![];
-    File::open(path)?.take(8388609).read_to_end(&mut bytes)?;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?
+        .take(8388609)
+        .read_to_end(&mut bytes)?;
     if bytes.len() > 8388608 {
         return Err(invalid("state too large"));
     }
@@ -103,13 +121,7 @@ fn copy_tree(source: &Path, target: &Path, depth: usize, selection: Selection) -
 }
 
 fn manifest(p: &Path) -> io::Result<PackageManifest> {
-    PackageManifest::read_from(p).map_err(|error| {
-        if matches!(error, crate::manifest::LoadError::RemovedExtensions { .. }) {
-            invalid("modules.extensions is no longer accepted; migrate to service contracts")
-        } else {
-            invalid("invalid package manifest")
-        }
-    })
+    PackageManifest::read_from(p).map_err(|_| invalid("invalid package manifest"))
 }
 
 pub(super) fn inspect(source: &Path) -> io::Result<(PackageManifest, String)> {
@@ -123,11 +135,10 @@ pub(super) fn inspect(source: &Path) -> io::Result<(PackageManifest, String)> {
     Ok((pkg, value))
 }
 
-pub(super) fn installed_manifest(p: &Path) -> io::Result<(PackageManifest, bool)> {
-    let (pkg, legacy) =
-        PackageManifest::read_installed(p).map_err(|_| invalid("invalid installed manifest"))?;
+pub(super) fn installed_manifest(p: &Path) -> io::Result<PackageManifest> {
+    let pkg = manifest(p)?;
     check_entry(p, &pkg, 0o100)?;
-    Ok((pkg, legacy))
+    Ok(pkg)
 }
 
 fn check_entry(p: &Path, pkg: &PackageManifest, executable: u32) -> io::Result<()> {
@@ -144,16 +155,25 @@ fn check_entry(p: &Path, pkg: &PackageManifest, executable: u32) -> io::Result<(
     Ok(())
 }
 
-pub(super) struct Stage(Option<PathBuf>);
+pub(super) struct Stage {
+    path: Option<PathBuf>,
+    created_parent: bool,
+}
 impl Stage {
     pub(super) fn keep(mut self) {
-        self.0 = None;
+        self.path = None;
     }
 }
 impl Drop for Stage {
     fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
+        if let Some(path) = self.path.take() {
             let _ = remove_program(&path);
+            // 只清理由此次交付创建且仍为空的包目录。
+            if self.created_parent
+                && let Some(parent) = path.parent()
+            {
+                let _ = fs::remove_dir(parent);
+            }
         }
     }
 }
@@ -171,7 +191,10 @@ pub(super) fn stage(
     if staging.try_exists()? {
         return Err(invalid("staging collision"));
     }
-    let mut guard = Stage(Some(staging.clone()));
+    let mut guard = Stage {
+        path: Some(staging.clone()),
+        created_parent: false,
+    };
     let requested = manifest(source)?;
     copy_tree(source, &staging, 0, Selection::source(&requested)?)?;
     approval.verify(&staging)?;
@@ -181,10 +204,12 @@ pub(super) fn stage(
     }
     check_entry(&staging, &pkg, 0o100)?;
     let parent = base.join(pkg.id().as_str());
-    directory(&parent)?;
+    let created_parent = create_directory(&parent)?;
+    owned(&parent, true)?;
     let target = parent.join(format!("{}-{token}", pkg.version));
     fs::rename(&staging, &target)?;
-    guard.0 = Some(target.clone());
+    guard.path = Some(target.clone());
+    guard.created_parent = created_parent;
     fs::set_permissions(&target, Permissions::from_mode(0o500))?;
     sync(&target)?;
     sync(&parent)?;

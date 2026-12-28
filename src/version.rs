@@ -107,6 +107,18 @@ pub struct OfferedVersions {
     by_major: BTreeMap<u32, ServiceVersion>,
 }
 
+impl fmt::Display for OfferedVersions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, version) in self.by_major.values().enumerate() {
+            if i != 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{version}")?;
+        }
+        Ok(())
+    }
+}
+
 impl OfferedVersions {
     /// 拒绝空声明或重复主版本，即使重复项的次版本相同。
     pub fn new(versions: impl IntoIterator<Item = ServiceVersion>) -> Result<Self, OfferError> {
