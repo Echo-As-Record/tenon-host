@@ -1,12 +1,12 @@
-# 让两个模块算出 3 + 5
+# 模块之间的协作
 
-这次把两个模块装进同一个包。`engine` 提供 `demo.arithmetic`，`client` 等它可用后调用 `add`，把返回值写进自己的数据目录。最后撤回一次许可，观察消费者如何等待和恢复。
+让两个进程一起算出 `3 + 5`。这次把两个模块装进同一个包：`engine` 提供 `demo.arithmetic`，`client` 等它可用后调用 `add`，把返回值写进自己的数据目录。最后撤回一次许可，观察消费者如何等待和恢复。
 
-本例使用 [Python 模块 SDK](../../sdk/python/README.md) 处理管道、并发、取消和关机。它是可选实现；换语言时对照[进程协议](../protocol/README.md)即可。请按[准备宿主](getting-started.md#准备宿主)设置 `HOST` 和 `TENON`。在普通用户的新练习目录使用 Bash 和 `/usr/bin/python3` 3.11+。
+本例使用 [Python 模块 SDK](../../sdk/python/README.md) 处理协议读写、并发、取消和关机。它是可选实现；换语言时对照[进程协议](../protocol/README.md)即可。请按[准备宿主](getting-started.md#准备宿主)设置 `HOST` 和 `TENON`。在普通用户的新练习目录使用 Bash 和 `/usr/bin/python3` 3.11+。
 
 ## 准备交付目录
 
-直接从构建宿主时的同一受信检出取得 SDK 与许可证。两个模块共用一份只读代码，运行时仍是两个进程。
+从构建宿主的同一份源码中复制 SDK 与许可证。这里只用普通 RPC，因此可以只复制 SDK 的入口文件。两个模块共用一份只读代码，运行时仍是两个进程。
 
 ```bash
 mkdir -m 700 calc calc-runtime
@@ -172,4 +172,4 @@ status
 
 撤权后引擎仍为 `Ready`。消费者失去唯一的必要依赖，停止后进入 `Waiting`，并未被永久停用。恢复许可后，消费者用新的实例和绑定启动，第二个终端应能读到两行 `8`。**第二行来自新实例执行 `work`，不是宿主重放旧 RPC。** 最后在管理终端输入 `stop`。
 
-如果必须在多个提供者之间选择，或允许某个依赖暂时为空，继续阅读[绑定与生命周期](../architecture/runtime.md)。
+要让同一个计算器改算 `10 + 7`，试试[配置与资源](../reference/configuration.md#用同一份程序算出不同的结果)。如果需要在多个引擎中选择，或允许某个依赖暂时为空，见[服务与生命周期](../reference/runtime.md)。

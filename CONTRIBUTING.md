@@ -19,7 +19,17 @@ cargo build --locked --release
 
 ## Python 模块端
 
-[Python SDK](sdk/python/README.md) 只在模块进程中使用，不是 Rust 宿主的运行依赖。`cargo test --locked` 的[宿主互操作用例](tests/python_sdk.rs)使用 `/usr/bin/python3`（3.11+）。另运行 `python3 -B -W error -m unittest discover -s sdk/python -v`，并按 SDK 说明检查源码包和 wheel。CI 使用 uv 0.13.6；仅构建 Python 发行物需要 `uv_build`，用于从项目元数据构建标准 sdist 和 wheel，避免自行实现打包和许可证元数据。SDK 运行只用标准库。变更根许可证时同步 SDK 副本并复核交付。
+[Python SDK](sdk/python/README.md) 只在模块进程中使用。互操作用例使用 `/usr/bin/python3`（3.11+）。在仓库根执行：
+
+```bash
+python3 -B -W error -m unittest discover -s sdk/python -v
+cargo test --locked --test python_sdk --test pipes
+cmp LICENSE sdk/python/LICENSE
+```
+
+再按[安装与交付](sdk/python/README.md#安装与交付)构建源码包和 wheel，验证隔离安装后可导入。CI 使用 uv 0.13.6；`uv_build` 只负责生成标准发行物和许可证元数据，运行时不依赖它。变更根许可证时同步 SDK 副本。
+
+[单元测试](sdk/python/test_tenon_sdk.py)验证协议和异步边界；[Pipe 测试](sdk/python/test_pipe.py)使用真实 Unix 套接字和管道验证乱序交付、身份核对、背压与回收；[宿主测试](tests/python_sdk.rs)在临时目录启动两个[独立进程](tests/fixtures/sdk_module.py)，验证发现、版本、乱序结果、业务错误、超时恢复和正常关闭。测试不需要外部应用、凭据或现有实例。
 
 ## 变更流程
 
@@ -31,6 +41,8 @@ cargo build --locked --release
 6. 提交前若新增、移动或删除开发者文档，核对[独立文档站的收录清单](https://github.com/eupho-project/docs/blob/main/sources.toml)中 `[tenon.pages]` 的页面键与路径。需要调整收录时，在文档站另提关联 PR，移动页面尽量保留原键；用含变更的上游提交验证构建、导航、站内链接和搜索，确认旧版本不混入新页。仅修改已收录页面的正文无需改清单。
 
 ## 文档组织
+
+教程放在 [guide](docs/guide/README.md)，公开行为和操作规则放在 [reference](docs/reference/)，消息格式放在 [protocol](docs/protocol/README.md)。语言 API 随各自 SDK 维护。宿主[运行时](docs/architecture/runtime.md)和[部署管理](docs/architecture/management.md)的实现约束、[决策依据](docs/decisions/README.md)及[验收进度](docs/roadmap.md)留在仓库。
 
 - 每份文档默认是相对独立的说明单元，明确其主题和适用范围。
 - 使用标题层级表达结构，普通文档不手动编号，不跨文件延续章节编号。
