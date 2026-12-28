@@ -6,7 +6,19 @@ Tenon 是一个模块化软件运行框架。开发者可以使用不同的编�
 
 ## 部署使用
 
-Tenon 目前支持 Linux。使用以下命令来下载 dev 分支，从源码编译，然后使用 cargo 安装：
+Tenon 目前支持 Linux。PR 合入 `main` 且 CI 通过后，工作流更新同一个[滚动 Release](https://github.com/eupho-project/tenon-host/releases/tag/rolling-main)。首次发布后，Linux x86_64 用户可以在空目录中通过固定地址下载：
+
+```bash
+curl -fLO https://github.com/eupho-project/tenon-host/releases/download/rolling-main/tenon-linux-x86_64.tar.gz
+tar -xzf tenon-linux-x86_64.tar.gz
+./tenon --version
+```
+
+Release 页面列出对应的提交号和压缩包的 SHA-256。将解压后的 `tenon` 放入 `PATH` 中的目录即可使用。程序在 Ubuntu 24.04 上构建，若系统的 glibc 版本过低，请从源码安装。
+
+`dev` 不更新 Release。要下载特定提交的构建，请登录 GitHub，在 [Actions → CI](https://github.com/eupho-project/tenon-host/actions/workflows/ci.yml) 中选择 `dev` 或 `main` 的对应 `push` 运行，从 **Artifacts** 下载 `tenon-<分支>-<提交号>-linux-x86_64.tar.gz`。
+
+从源码安装 `dev` 分支：
 
 ```bash
 git clone --branch dev https://github.com/eupho-project/tenon-host.git
