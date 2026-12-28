@@ -13,15 +13,20 @@ git clone --branch dev https://github.com/eupho-project/tenon-host.git
 cd tenon-host
 cargo install --locked --path .
 tenon --version
+tenon --help
 ```
 
-为 Tenon 选择一个独立的运行目录，用于保存已安装的软件包、配置和模块数据。以下命令使用当前用户主目录下的 `tenon-data`：
+用 `tenon help install` 或 `tenon install --help` 查看单个命令的用法。[查看帮助](docs/reference/cli.md#help)不需要运行目录。
+
+Tenon 默认把当前目录作为运行目录，保存软件包、配置和模块数据。首次使用时，新建独立的空目录，初始化后启动宿主：
 
 ```bash
-tenon --root "$HOME/tenon-data" run
+mkdir -m 700 "$HOME/tenon-data" &&
+  cd "$HOME/tenon-data" &&
+  tenon init && tenon run
 ```
 
-Tenon 在前台运行。在同一终端输入 `status` 查看模块状态。首次启动时还没有安装模块，输入 `status` 只会看到 `ok`。输入 `stop` 停止宿主。再次启动时使用相同的运行目录即可沿用原有配置和数据。
+在同一终端输入 `help` 查看可用命令，输入 `status` 查看模块状态（空宿主只输出 `ok`），输入 `stop` 退出。下次在该目录执行 `tenon run`，或从其他目录执行 `tenon --root "$HOME/tenon-data" run`。安装示例和运行目录要求见[部署 Tenon](docs/guide/install.md)。
 
 ## 相关文档
 

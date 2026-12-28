@@ -153,6 +153,7 @@ fn future_format_is_rejected_before_v1_fields_are_interpreted() {
 
 #[test]
 fn rejects_unknown_fields_at_every_core_level() {
+    let tmp = tempfile::tempdir().unwrap();
     for (text, expected) in [
         (format!("extra = 1\n{MINIMAL}"), "extra"),
         (
@@ -160,17 +161,27 @@ fn rejects_unknown_fields_at_every_core_level() {
             "package.extra",
         ),
         (format!("{MINIMAL}prog = 'x'"), "modules[0].prog"),
-        (format!("{MINIMAL}role = 'processor'"), "modules[0].role"),
+        (
+            format!("{MINIMAL}[modules.extra.sample]\ntext='DO_NOT_ECHO'"),
+            "modules[0].extra",
+        ),
         (
             format!("{MINIMAL}[[modules.requires]]\nservice='a.b'\nversion='1.0'\noptionl=true"),
             "modules[0].requires[0].optionl",
         ),
     ] {
-        let error = text.parse::<PackageManifest>().unwrap_err();
-        assert!(
-            matches!(error, LoadError::Field { ref path, .. } if path == expected),
-            "{error}"
-        );
+        std::fs::write(tmp.path().join("package.toml"), &text).unwrap();
+        for result in [
+            text.parse::<PackageManifest>(),
+            PackageManifest::read_from(tmp.path()),
+        ] {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error, LoadError::Field { ref path, .. } if path == expected),
+                "{error}"
+            );
+            assert!(!format!("{error} {error:?}").contains("DO_NOT_ECHO"));
+        }
     }
 }
 
@@ -189,31 +200,6 @@ fn module_version_is_required_and_local_ids_cannot_override_ownership() {
         let text = MINIMAL.replace(old, new);
         assert_ne!(text, MINIMAL);
         assert!(text.parse::<PackageManifest>().is_err(), "{text}");
-    }
-}
-
-#[test]
-fn rejects_business_fields_instead_of_silently_discarding_them() {
-    let tmp = tempfile::tempdir().unwrap();
-    for suffix in [
-        "extensions = {}",
-        "extensions.demo = { role = 'example' }",
-        "[modules.extensions.other]\nitems=[{ enabled=true, weight=1.5 }]",
-        "[modules.extensions.Bad]",
-        "[modules.extensions.'a.b']",
-        "[modules.extensions.sample]\nrole='DO_NOT_ECHO'",
-    ] {
-        let input = format!("{MINIMAL}{suffix}");
-        std::fs::write(tmp.path().join("package.toml"), &input).unwrap();
-        for result in [
-            input.parse::<PackageManifest>(),
-            PackageManifest::read_from(tmp.path()),
-        ] {
-            let error = result.unwrap_err();
-            assert!(matches!(error, LoadError::RemovedExtensions { module: 0 }));
-            assert!(error.to_string().contains("modules[0].extensions"));
-            assert!(!format!("{error} {error:?}").contains("DO_NOT_ECHO"));
-        }
     }
 }
 

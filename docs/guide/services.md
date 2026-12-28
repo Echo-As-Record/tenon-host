@@ -136,14 +136,13 @@ asyncio.run(main())
 ```bash
 chmod 700 calc/engine.py calc/client.py
 calc_host() { "$TENON" --root "$PWD/calc-runtime" "$@"; }
-calc_host inspect "$PWD/calc"
+calc_host init
+calc_host install ./calc
 ```
 
-检查清单、两个入口、SDK 和许可证，确认这五个文件是准备运行的内容，再手动填入刚才审阅的整包指纹。这里只授予这一项服务所需的两端许可。
+检查清单、两个入口、SDK 和许可证，核对安装预览后再确认。默认不授予服务许可，也不启用模块。这里只授权 `demo.arithmetic` 的两端：
 
 ```bash
-read -r -p '已核对的指纹：' CALC_FP
-calc_host install "$PWD/calc" --approve --expected-fingerprint "${CALC_FP:?}"
 calc_host grant demo.calc.engine provide demo.arithmetic
 calc_host grant demo.calc.client consume demo.arithmetic
 calc_host enable demo.calc.engine

@@ -10,6 +10,7 @@
 cargo build --locked --release
 ROOT=$(mktemp -d)
 demo() { "$PWD/target/release/tenon" --root "${ROOT:?}" "$@"; }
+demo init
 demo inspect "$PWD/examples/pipe"
 ```
 
@@ -17,7 +18,7 @@ demo inspect "$PWD/examples/pipe"
 
 ```bash
 read -r -p '已核对的指纹：' FP
-demo install "$PWD/examples/pipe" --approve --expected-fingerprint "${FP:?}"
+demo install "$PWD/examples/pipe" --yes --expected-fingerprint "${FP:?}"
 demo grant demo.pipe.source provide demo.bytes
 demo grant demo.pipe.client consume demo.bytes
 demo enable demo.pipe.source

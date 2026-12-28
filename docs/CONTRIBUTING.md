@@ -53,7 +53,8 @@ rustup show active-toolchain
 cargo build --locked
 cargo run --locked -- --version
 ROOT=$(mktemp -d)
-cargo run --locked -- --root "${ROOT:?}" run
+cargo run --locked -- --root "${ROOT:?}" init
+cargo run --locked -- --root "$ROOT" run
 ```
 
 在管理终端输入 `status` 查看状态，输入 `stop` 退出。测试只用合成数据和独立的运行目录，不使用现有部署。确认宿主和模块已退出后，再清理本次临时目录。

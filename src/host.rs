@@ -22,7 +22,7 @@ struct Live {
 #[derive(Default)]
 struct Slot {
     live: Option<Live>,
-    approval: Approval,
+    approval: Option<Approval>,
     checking: Option<oneshot::Receiver<bool>>,
     retiring: Option<JoinHandle<io::Result<Shutdown>>>,
     last_shutdown: Option<Shutdown>,
@@ -53,6 +53,7 @@ pub struct Host {
     ready: Ready,
     calls: routing::Calls,
     pipes: pipes::Pending,
+    pub(crate) inherit_proxy: bool,
     pub grace: Duration,
     pub startup: Duration,
 }
@@ -82,13 +83,14 @@ impl Host {
             ready: Ready::new(),
             calls: Default::default(),
             pipes: Default::default(),
+            inherit_proxy: false,
             grace: Duration::from_secs(10),
             startup: Duration::from_secs(30),
         })
     }
     pub(crate) fn bind_approval(&mut self, id: ModuleId, approval: Approval) {
         if let Some(slot) = self.slots.get_mut(&id) {
-            slot.approval = approval;
+            slot.approval = Some(approval);
         }
     }
     pub fn catalog(&self) -> &Catalog {
@@ -266,6 +268,9 @@ impl Host {
         let e = &self.catalog[id];
         let deadline = Instant::now() + self.startup_budget(id);
         let mut l = self.root.prepare(&e.module, &self.paths[id])?;
+        if self.inherit_proxy {
+            l.inherit_proxy();
+        }
         let mut view = View::new(l.params["instance"].as_str().unwrap());
         view.refresh(e, &self.catalog, &self.ready)?;
         l.params["dependencies"] = view.initial(e)?;
@@ -328,9 +333,9 @@ impl Host {
                     continue;
                 }
                 // 仅在即将启动时检查，不让文件 I/O 阻塞其他模块的 RPC 和截止时间。
-                if !slot.approval.unbound() {
+                if let Some(approval) = &slot.approval {
                     let Some(check) = &mut slot.checking else {
-                        slot.checking = Some(checks.request(&self.paths[id], &slot.approval));
+                        slot.checking = Some(checks.request(&self.paths[id], approval));
                         continue;
                     };
                     match check.try_recv() {

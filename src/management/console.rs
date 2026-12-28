@@ -31,6 +31,11 @@ fn commands() -> mpsc::Receiver<String> {
 fn control(host: &mut Host, root: &Path, state: &mut StateFile, line: &str) -> io::Result<bool> {
     let args: Vec<_> = line.split_whitespace().collect();
     match args.as_slice() {
+        ["help"] | ["help", _] => {
+            help::console(args.get(1).copied(), state.pending.is_some())?;
+            return Ok(false);
+        }
+        ["help", ..] => return Err(invalid("usage: help [COMMAND]")),
         ["stop"] => return Ok(true),
         ["status"] => {
             for (pkg, installed) in &state.active {
@@ -148,10 +153,8 @@ async fn verify(
     // 最终提交前再次核对成品；隔离的目标不能进入此处。
     let pending = state.pending.as_ref().unwrap();
     let pkg = &state.active[&pending.package];
-    if !pkg.fingerprint.unbound() {
-        let path = storage::location(root, &pending.package, pkg)?;
-        pkg.fingerprint.verify(&path)?;
-    }
+    let path = storage::location(root, &pending.package, pkg)?;
+    pkg.fingerprint.verify(&path)?;
     storage::check_retirement(root, &pending.package, &pending.previous)?;
     let up = state.pending.take().unwrap();
     state.garbage.push((up.package, up.previous));
@@ -165,6 +168,7 @@ pub(super) async fn run(
     catalog: Catalog,
     paths: Paths,
     verify_only: bool,
+    inherit_proxy: bool,
 ) -> io::Result<()> {
     let dir = root.path().to_owned();
     let mut term = signal(SignalKind::terminate())?;
@@ -222,7 +226,8 @@ pub(super) async fn run(
         }
     }
     let mut host = Host::new(root, catalog, paths)?;
-    for pkg in state.active.values().filter(|p| !p.fingerprint.unbound()) {
+    host.inherit_proxy = inherit_proxy;
+    for pkg in state.active.values() {
         for id in pkg.modules.keys() {
             host.bind_approval(
                 id.parse().map_err(|_| invalid("invalid module id"))?,

@@ -91,15 +91,13 @@ while True:
 ```bash
 chmod 700 hello/worker.py
 hello_host() { "$TENON" --root "$PWD/hello-runtime" "$@"; }
-hello_host inspect "$PWD/hello"
+hello_host init
+hello_host install ./hello --enable
 ```
 
-核对包里只有清单和脚本，检查入口及源码。确认可信后，手动粘贴 `fingerprint=` 右侧的完整值，包含 `sha256-v1:` 前缀。不要直接把命令输出管道接到批准步骤。
+核对目录中只有刚写的清单和脚本，预览里只有 `demo.hello.worker`。确认可信后按提示批准，直接回车会取消。`--enable` 只保存启用意图，执行 `run` 才会启动进程：
 
 ```bash
-read -r -p '已核对的指纹：' HELLO_FP
-hello_host install "$PWD/hello" --approve --expected-fingerprint "${HELLO_FP:?}"
-hello_host enable demo.hello.worker
 hello_host run
 ```
 
@@ -115,8 +113,8 @@ stop
 
 | 现象 | 检查什么 |
 | --- | --- |
-| `inspect` 拒绝入口 | 路径相对包根；确认文件为可执行的普通文件 |
-| 能检查，但无法启动 | 确认第一行的解释器存在，脚本使用 LF 行尾，运行目录允许执行 |
+| 安装时拒绝入口 | 路径相对包根；确认文件为可执行的普通文件 |
+| 能安装，但无法启动 | 确认第一行的解释器存在，脚本使用 LF 行尾，运行目录允许执行 |
 | 一直没看到 `Ready` | 核对初始化响应、`ready` 请求方向、消息换行及刷新 |
 | 再开一个管理命令提示运行根被占用 | 在持有该运行根的 `run` 终端操作 |
 
