@@ -39,9 +39,9 @@ cargo build --locked --release
 - 同一项规则保留一个主要维护位置，不在多份文档中重复定义。
 - 设计决策、里程碑和协议版本等具有引用意义的标识应予保留。
 
-## M0 评审入口
+## 评审入口
 
-先看 [Cargo 清单](Cargo.toml)、[库入口](src/lib.rs)、[命令入口](src/main.rs) 和 [CLI 冒烟测试](tests/cli.rs)，再从[决策索引](docs/decisions/README.md)按主题核对设计。版本查询仅验证打包与执行链路；不要把它当作进程管理或 RPC 已可用的证据。
+从 [Cargo 清单](Cargo.toml)、[库入口](src/lib.rs) 和[命令入口](src/main.rs)定位改动，按[决策索引](docs/decisions/README.md)核对设计。M0 的[版本查询](tests/cli.rs)只验证打包与执行链路。按改动范围检查相应的集成测试，例如[部署补充依赖](tests/deployment_requires.rs)、[跨语言 RPC 与故障隔离](tests/cross_language.rs)、[Git 交付与主动更新](tests/git.rs)和 [Pipe](tests/pipes.rs)。外部应用的验收范围见[里程碑](docs/roadmap.md)。
 
 ## 运行时依赖
 

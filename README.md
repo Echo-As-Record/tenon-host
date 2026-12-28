@@ -4,7 +4,9 @@ Tenon 是面向单机应用的模块化运行框架。不同语言编写的程�
 
 **[模块开发指南](docs/developer/README.md)** · [运行第一个模块](docs/developer/getting-started.md) · [提供和调用服务](docs/developer/services.md) · [进程协议](docs/protocol/README.md)
 
-**当前阶段：M9，含 [D40–D44 部署补充依赖](docs/architecture/management.md#部署补充依赖)候选实现。** 可在 Linux 上安装本地目录包或 [Git 快照](docs/developer/delivery.md#从-git-安装)，按模块启停与授权，运行双向 RPC，升级、恢复和保留数据卸载。用 `tenon --root ./runtime status` 初始化空目录，操作示例见[交付与升级](docs/developer/delivery.md)。协议仍在验证，跨语言替换和故障隔离见[集成测试](tests/cross_language.rs)。M10 在外部应用仓库验收。
+**当前为开发版本。** 在 Linux 上可以安装本地目录包或 [Git 快照](docs/developer/delivery.md#从-git-安装)，按模块启停与授权，运行双向 RPC，升级、恢复或卸载程序并保留数据。模块可显式允许管理员[补充可选服务依赖](docs/architecture/management.md#部署补充依赖)，也可启用 [Linux Pipe](docs/protocol/pipe.md) 直传大文件。
+
+用 `tenon --root ./runtime status` 初始化空目录，操作示例见[交付与升级](docs/developer/delivery.md)。协议仍在验证。跨语言替换和故障隔离见[集成测试](tests/cross_language.rs)，开发进度与外部应用验收范围见[里程碑](docs/roadmap.md)。
 
 ```bash
 cargo run --locked -- --version
@@ -37,9 +39,9 @@ Tenon 不定义业务账户、数据模型或者用户权限。第一版只承�
 | [基础模型](docs/architecture/model.md) | 软件包、模块、服务、身份与版本 |
 | [服务与生命周期](docs/architecture/runtime.md) | 服务发现、依赖解析、绑定、进程状态与故障恢复 |
 | [配置、资源与部署管理](docs/architecture/management.md) | 配置、数据归属、权限、安装与升级 |
-| [Tenon Protocol 1.0 草案](docs/protocol/README.md) | 宿主与模块之间的八种协议方法及完整调用示例 |
+| [Tenon Protocol 1.0 草案](docs/protocol/README.md) | 宿主与模块之间的八种基础方法及完整调用示例 |
 | [设计决策索引](docs/decisions/README.md) | D 系列取舍、T1–T3 交付边界与 P1–P3 源码交付设计 |
 | [开发路线](docs/roadmap.md) | 实现范围、里程碑与验收条件 |
 | [Linux Pipe 扩展](docs/protocol/pipe.md) | 复用 Binding 交付匿名管道，两端直传大文件；含无 SDK 示例 |
-| [Python 模块 SDK](sdk/python/README.md) | Linux / asyncio 的协议 1.0 模块端候选实现，非宿主，也不预设业务权限 |
+| [Python 模块 SDK](sdk/python/README.md) | Linux / asyncio 的可选模块端实现，支持协议 1.0 和 Pipe，不预设业务权限 |
 | [宿主贡献指南](CONTRIBUTING.md) | 构建、测试、贡献与评审流程 |
