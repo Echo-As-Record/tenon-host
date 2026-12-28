@@ -103,7 +103,7 @@ fn delivery_paths_are_explicit_relative_names_not_patterns() {
 
 #[test]
 fn documented_calculator_parses_and_matches() {
-    let text = include_str!("../docs/architecture/model.md")
+    let text = include_str!("../docs/reference/package.md")
         .split_once("```toml\n")
         .unwrap()
         .1
