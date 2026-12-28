@@ -1,6 +1,6 @@
 # Tenon Python 模块 SDK
 
-这是 [Tenon Protocol 1.0](../../docs/protocol/README.md) 的模块端候选实现，适用于 Linux、Python 3.11+ 和 asyncio。宿主仍是 Rust 程序。`0.1.0.dev0` 是开发版本，不是已发布的 PyPI 包，也不表示 Python API 已冻结。宿主无需安装 SDK。
+这是 [Tenon Protocol 1.0](../../docs/protocol/README.md) 的可选模块端实现，支持双向 RPC 和 [Linux Pipe](../../docs/protocol/pipe.md)，适用于 Linux、Python 3.11+ 和 asyncio。宿主仍是 Rust 程序。`0.1.0.dev0` 是开发版本，不是已发布的 PyPI 包，也不表示 Python API 已冻结。宿主无需安装 SDK。
 
 ## 从提供者开始
 
