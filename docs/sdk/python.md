@@ -1,6 +1,6 @@
 # Python SDK
 
-这是 [Tenon Protocol 1.0](../../docs/protocol/README.md) 的可选模块端实现，支持双向 RPC 和 [Linux Pipe](../../docs/protocol/pipe.md)，适用于 Linux、Python 3.11+ 和 asyncio。宿主仍是 Rust 程序。`0.1.0.dev0` 是开发版本，不是已发布的 PyPI 包，也不表示 Python API 已冻结。宿主无需安装 SDK。
+这是 [Tenon Protocol 1.0](../protocol/README.md) 的可选模块端实现，支持双向 RPC 和 [Linux Pipe](../protocol/pipe.md)，适用于 Linux、Python 3.11+ 和 asyncio。宿主仍是 Rust 程序。`0.1.0.dev0` 是开发版本，不是已发布的 PyPI 包，也不表示 Python API 已冻结。宿主无需安装 SDK。
 
 ## 安装与交付
 
@@ -14,11 +14,11 @@ uv pip install --no-index --python "$OUT/venv/bin/python" "$OUT"/dist/*.whl
 "$OUT/venv/bin/python" -I -c 'from tenon_sdk import Session, RpcError, ServiceError, Pipe'
 ```
 
-禁用 `site` 的模块可在构建时从固定修订或已验证的 wheel 提取整个 [tenon_sdk 包](tenon_sdk/)，连同[许可证](LICENSE)装配到私有交付物。仅使用普通 RPC 的模块仍可只提取[入口文件](tenon_sdk/__init__.py)作为 `tenon_sdk.py`；Pipe 需要包内的 [描述符与读写实现](tenon_sdk/_pipe.py)。不要在模块启动时下载依赖。应用的包白名单、身份、签发或业务错误映射不属于 SDK。
+禁用 `site` 的模块可在构建时从固定修订或已验证的 wheel 提取整个 [tenon_sdk 包](../../sdk/python/tenon_sdk/)，连同[许可证](../../sdk/python/LICENSE)装配到私有交付物。仅使用普通 RPC 的模块仍可只提取[入口文件](../../sdk/python/tenon_sdk/__init__.py)作为 `tenon_sdk.py`；Pipe 需要包内的 [描述符与读写实现](../../sdk/python/tenon_sdk/_pipe.py)。不要在模块启动时下载依赖。应用的包白名单、身份、签发或业务错误映射不属于 SDK。
 
 ## 从提供者开始
 
-在模块进程内，stdin 和 stdout 专用于协议。不要向 stdout 打印日志。下面的无依赖提供者假定软件包清单已声明同名模块、版本和 `demo.math` 服务；安装、启用及授权仍由[管理流程](../../docs/reference/deployment.md)完成。需要一起运行两个进程时，可直接使用[计算器实战](../../docs/guide/services.md)的完整包和命令。
+在模块进程内，stdin 和 stdout 专用于协议。不要向 stdout 打印日志。下面的无依赖提供者假定软件包清单已声明同名模块、版本和 `demo.math` 服务；安装、启用及授权仍由[管理流程](../reference/deployment.md)完成。需要一起运行两个进程时，可直接使用[计算器实战](../guide/services.md)的完整包和命令。
 
 ```python
 import asyncio
@@ -62,7 +62,7 @@ result = await peer.call(binding, "double", {"n": 4}, timeout_ms=3000)
 ## 服务发现与绑定
 
 - `snapshot(service)` 返回当前不可变快照或 `None`。`await peer.services(service)` 向宿主查询并按修订合并；旧响应不能覆盖新通知。`changed` 是合并通知的事件，不是变更日志；先清除事件再读取需要的快照。`select` 只在指定服务、提供者、相同主版本且次版本足够时返回绑定 ID，不自动改投其他实例。
-- `snapshot.bindings` 中 `Binding.version` 是服务版本；`provider_version` 是提供者的模块软件版本，`provider_name` 和 `provider_description` 是展示文字。缺省展示文字或旧宿主没有交付的字段为 `None`。不要用展示文字选择提供者，也不要用服务版本填充缺失的软件版本。详见[绑定字段](../../docs/protocol/README.md#初始化与服务发现)。
+- `snapshot.bindings` 中 `Binding.version` 是服务版本；`provider_version` 是提供者的模块软件版本，`provider_name` 和 `provider_description` 是展示文字。缺省展示文字或旧宿主没有交付的字段为 `None`。不要用展示文字选择提供者，也不要用服务版本填充缺失的软件版本。详见[绑定字段](../protocol/README.md#初始化与服务发现)。
 
 ## 异常处理
 
@@ -111,7 +111,7 @@ async def receive_upload(peer, params, consume):
 | --- | --- |
 | `await Session.stdio()` | 用当前进程的标准流创建会话。 |
 | `await peer.run(module, version, start, handler, work=None, close=None)` | 驱动初始化、就绪、请求分派和退出。 |
-| `peer.instance`、`peer.resources` | 读取本次实例标识和[资源路径](../../docs/reference/configuration.md#资源与持久化)。 |
+| `peer.instance`、`peer.resources` | 读取本次实例标识和[资源路径](../reference/configuration.md#资源与持久化)。 |
 | `peer.snapshot(service)`、`await peer.services(service)` | 前者读本地快照，后者向宿主查询。 |
 | `peer.changed`、`peer.stopping` | 等待服务变化或停止信号的异步事件。 |
 | `peer.select(service, provider, version)` | 按模块身份和服务版本选择绑定，未找到时返回 `None`。 |
@@ -121,4 +121,4 @@ async def receive_upload(peer, params, consume):
 
 ## 构建和验收
 
-开发 SDK 本身时，请按[贡献指南](../../CONTRIBUTING.md#python-模块端)运行单元测试、宿主互操作和隔离安装检查。
+开发 SDK 本身时，请按[贡献指南](../CONTRIBUTING.md#python-模块端)运行单元测试、宿主互操作和隔离安装检查。

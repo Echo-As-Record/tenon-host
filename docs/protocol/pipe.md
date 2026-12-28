@@ -25,7 +25,7 @@ demo enable demo.pipe.client
 demo run
 ```
 
-两端就绪并完成一次传输后按 Ctrl+C，检查 `$ROOT/data/demo.pipe.client/received.txt`。预期内容为 `2097152 91d3beb88a9b2f778a6c44a1c53b63d3c79931845a9aef84b3fb414610bd1938`。检查完仅清理本次临时运行根。此例只演示一次串行下载，实际并发、取消、乱序及背压处理见 [Python SDK](../../sdk/python/README.md#可选的单向-pipe)。
+两端就绪并完成一次传输后按 Ctrl+C，检查 `$ROOT/data/demo.pipe.client/received.txt`。预期内容为 `2097152 91d3beb88a9b2f778a6c44a1c53b63d3c79931845a9aef84b3fb414610bd1938`。检查完仅清理本次临时运行根。此例只演示一次串行下载，实际并发、取消、乱序及背压处理见 [Python SDK](../sdk/python.md#可选的单向-pipe)。
 
 ## 显式启用
 

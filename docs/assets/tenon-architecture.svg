@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="480" viewBox="0 0 1200 480" role="img" aria-labelledby="title desc">
+  <title id="title">Tenon Host 与应用中的四个模块</title>
+  <desc id="desc">以一个应用为例：Go 编写的 Web 服务器、Python 编写的业务逻辑、Rust 编写的数据库模块和 C++ 编写的图像处理模块通过 Tenon Host 交换信息。语言和功能可以自由组合。</desc>
+  <defs>
+    <radialGradient id="bg"><stop stop-color="#e6efff"/><stop offset="1" stop-color="#f6f9fd"/></radialGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1.15" fill="#bccbe0" opacity=".5"/></pattern>
+    <linearGradient id="lid" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#548aff"/><stop offset="1" stop-color="#2855d6"/></linearGradient>
+    <linearGradient id="left"><stop stop-color="#2d58c6"/><stop offset="1" stop-color="#203da0"/></linearGradient>
+    <linearGradient id="right"><stop stop-color="#192f82"/><stop offset="1" stop-color="#244aa8"/></linearGradient>
+    <filter id="shadow" x="-40%" y="-50%" width="180%" height="220%" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="9"/></filter>
+    <g id="card">
+      <rect x="4" y="13" width="310" height="130" rx="23" fill="#21467b" opacity=".10" filter="url(#shadow)"/>
+      <rect y="5" width="318" height="132" rx="22" fill="#e3ebf7" stroke="#d2deed" stroke-width="1.5"/>
+      <rect width="318" height="132" rx="22" fill="#fff" stroke="#cedcef" stroke-width="1.5"/>
+    </g>
+    <g id="route" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M0 0 H41 Q58 0 68 17 L98 68"/>
+      <path d="M12 -8 L0 0 L12 8 M84 61 L98 68 L99 53"/>
+      <circle cx="41" cy="0" r="6.5" stroke="white" stroke-width="2.5" fill="currentColor"/>
+    </g>
+    <g id="layer" stroke-linejoin="round">
+      <path d="M-113 0 V30 Q-113 37 -105 42 L-10 94 Q0 100 10 94 L105 42 Q113 37 113 30 V0Z" fill="url(#left)"/>
+      <path d="M0 97 Q5 97 10 94 L105 42 Q113 37 113 30 V0 L0 58Z" fill="url(#right)"/>
+      <path d="M-105 -9 L-10 -61 Q0 -67 10 -61 L105 -9 Q121 0 105 9 L10 61 Q0 67 -10 61 L-105 9 Q-121 0 -105 -9Z" fill="url(#lid)" stroke="#6f9dff" stroke-width="2"/>
+    </g>
+    <style>
+      text { font-family: 'Adwaita Sans','Segoe UI','PingFang SC','Microsoft YaHei','WenQuanYi Micro Hei',sans-serif; fill:#162947; }
+      .role { font-size:30px; font-weight:700; } .lang { font-size:23px; font-weight:500; fill:#455875; }
+      .icon { fill:none; stroke-width:3.8; stroke-linejoin:round; stroke-linecap:round; }
+    </style>
+  </defs>
+  <rect width="1200" height="480" rx="27" fill="url(#bg)"/>
+  <rect width="1200" height="480" rx="27" fill="url(#dots)"/>
+  <g transform="translate(380 128)" color="#2287ce"><use xlink:href="#route"/></g>
+  <g transform="translate(820 128) scale(-1 1)" color="#7753d2"><use xlink:href="#route"/></g>
+  <g transform="translate(380 346) scale(1 -1)" color="#139783"><use xlink:href="#route"/></g>
+  <g transform="translate(820 346) scale(-1 -1)" color="#d87536"><use xlink:href="#route"/></g>
+  <!-- The host routes messages; each outer unit is an independent module. -->
+  <g transform="translate(600 192)">
+    <ellipse cy="104" rx="98" ry="34" fill="#17458c" opacity=".18" filter="url(#shadow)"/>
+    <use xlink:href="#layer" y="41"/>
+    <path d="M-110 45 L-10 100 Q0 106 10 100 L110 45" fill="none" stroke="#75e6ff" stroke-width="4"/>
+    <use xlink:href="#layer"/>
+    <path d="M-64 -13 L15 -58 L41 -43 L14 -27 L63 1 L35 17 L-13 -11 L-39 3Z" fill="#f7fcff" transform="translate(0 9)"/>
+    <path d="M-64 -4 L-39 12 V24 L-64 8Z M-13 -2 L35 26 V38 L-13 10Z" fill="#bbd8ff"/>
+    <path d="M-39 12 L-13 -2 V10 L-39 24Z M35 26 L63 10 V22 L35 38Z M41 -34 V-22 L25 -12 L14 -18Z" fill="#92bcff"/>
+    <g fill="#87ecff" transform="translate(0 42) skewY(-29)"><rect x="52" y="35" width="12" height="5" rx="2.5"/><rect x="71" y="35" width="22" height="5" rx="2.5"/></g>
+    <text y="197" font-size="39" font-weight="750" text-anchor="middle" letter-spacing="-.8">Tenon Host</text>
+  </g>
+  <g transform="translate(44 62)">
+    <use xlink:href="#card"/><rect x="21" y="23" width="86" height="86" rx="21" fill="#e1f3ff"/>
+    <g class="icon" stroke="#1373b5" transform="translate(64 66)">
+      <rect x="-28" y="-24" width="56" height="46" rx="6" fill="#fff"/><path d="M-28 -11 H28"/><path d="M-20 -17.5h1 M-12 -17.5h1" stroke-width="3.2"/>
+      <circle cx="6" cy="10" r="18" fill="#d6efff"/><path d="M-11 10 H23 M6 -8 C-4 0 -4 20 6 28 M6 -8 C16 0 16 20 6 28" stroke-width="2.7"/>
+    </g>
+    <text class="role" x="129" y="58">Web 服务器</text>
+    <g transform="translate(130 85)" fill="none" stroke="#049bbc" stroke-width="3.6" stroke-linecap="round"><path d="M0 -5h10 M3 0h5 M5 5h4 M27 -6 a8 8 0 1 0 1 6h-6"/></g>
+    <text class="lang" x="171" y="94">Go</text>
+  </g>
+  <g transform="translate(838 62)">
+    <use xlink:href="#card"/><rect x="21" y="23" width="86" height="86" rx="21" fill="#efeaff"/>
+    <g class="icon" stroke="#7046c0" transform="translate(64 66)">
+      <path d="M0 -8 V0 M-20 12 V3 Q-20 0 -16 0 H16 Q20 0 20 3 V12"/>
+      <path d="M-14 -18 L0 -29 L14 -18 L0 -7Z" fill="#fff"/><rect x="-30" y="12" width="20" height="15" rx="4" fill="#fff"/><rect x="10" y="12" width="20" height="15" rx="4" fill="#c9b7ff"/>
+    </g>
+    <text class="role" x="129" y="58">业务逻辑</text>
+    <g transform="translate(145 85)"><path id="snake" d="M-7 -8 V-11 Q-7 -15 0 -15 Q8 -15 8 -11 V-4 Q8 0 4 0 H-3 Q-9 0 -9 6 H-12 Q-16 6 -16 -1 Q-16 -7 -11 -7 H1 V-8Z" fill="#3775a5"/><path transform="rotate(180)" d="M-7 -8 V-11 Q-7 -15 0 -15 Q8 -15 8 -11 V-4 Q8 0 4 0 H-3 Q-9 0 -9 6 H-12 Q-16 6 -16 -1 Q-16 -7 -11 -7 H1 V-8Z" fill="#efb82f"/><circle cx="-3.5" cy="-11.5" r="1.4" fill="white"/><circle cx="3.5" cy="11.5" r="1.4" fill="white"/></g>
+    <text class="lang" x="171" y="94">Python</text>
+  </g>
+  <g transform="translate(44 280)">
+    <use xlink:href="#card"/><rect x="21" y="23" width="86" height="86" rx="21" fill="#dcf7f1"/>
+    <g class="icon" stroke="#087e70" transform="translate(64 66)">
+      <path d="M-24 -19 V19 A24 9 0 0 0 24 19 V-19Z" fill="white"/><ellipse cy="-19" rx="24" ry="9" fill="#a4e7d8"/><path d="M-24 -6 A24 9 0 0 0 24 -6 M-24 7 A24 9 0 0 0 24 7"/>
+    </g>
+    <text class="role" x="129" y="58">数据库</text>
+    <g transform="translate(145 85)" stroke="#354055" fill="none"><circle r="12" stroke-width="2.5"/><circle r="13.7" stroke-width="3.4" stroke-dasharray="2.5 2.28"/><path d="M-5 6 V-6 H1 Q6 -6 6 -2 Q6 1 1 1 H-5 M1 1 L6 6 M-8 6 H-2 M-8 -6 H-4" stroke-width="2.8"/></g>
+    <text class="lang" x="171" y="94">Rust</text>
+  </g>
+  <g transform="translate(838 280)">
+    <use xlink:href="#card"/><rect x="21" y="23" width="86" height="86" rx="21" fill="#ffeedf"/>
+    <g class="icon" stroke="#c46326" transform="translate(64 66)">
+      <rect x="-27" y="-22" width="50" height="46" rx="6" fill="white"/><path d="M-26 15 L-10 -2 L1 9 L9 1 L23 15 V18 Q23 24 17 24 H-21 Q-27 24 -27 18Z" fill="#ffcd97"/><circle cx="-12" cy="-12" r="3.6" fill="#f4a652" stroke="none"/><path d="M19 -34 Q20 -21 33 -20 Q20 -19 19 -6 Q18 -19 5 -20 Q18 -21 19 -34Z" fill="#ffe1ae" stroke-width="3"/>
+    </g>
+    <text class="role" x="129" y="58">图像处理</text>
+    <g transform="translate(145 85)"><path d="M0 -16 L14 -8 V8 L0 16 L-14 8 V-8Z" fill="#396cad"/><path d="M0 16 L14 8 V-8 L-14 8Z" fill="#254a80"/><path d="M2 -5 A7 7 0 1 0 2 5" fill="none" stroke="#fff" stroke-width="3.4"/><path d="M2 0h4 M4 -2v4 M7 0h4 M9 -2v4" stroke="#fff" stroke-width="1.35"/></g>
+    <text class="lang" x="171" y="94">C++</text>
+  </g>
+</svg>
