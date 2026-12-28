@@ -28,6 +28,10 @@
 
 ## 先跑起来
 
+如果你要运行已有应用，先看[部署 Tenon](install.md)，了解宿主安装、运行目录和后台运行方式。
+
+如果你要编写自己的模块，可以依次完成两个练习：
+
 1. [开发第一个模块](getting-started.md)：用 Python 标准库完成初始化、就绪和正常退出，不用 SDK。
 2. [模块之间的协作](services.md)：用可选的 Python SDK 算出 `3 + 5`，再撤回和恢复许可，观察消费者如何等待和重新启动。
 
@@ -44,4 +48,4 @@
 | 哪些操作要先停止宿主？参数怎么写？ | [命令行参考](../reference/cli.md) |
 | 用其他语言接入时，进程之间收发什么？ | [Tenon Protocol 1.0](../protocol/README.md) |
 | 怎么在两个进程之间直传大文件？ | [Linux Pipe 1.0](../protocol/pipe.md) |
-| Python 如何处理回调、绑定和错误？ | [Python SDK](../../sdk/python/README.md) |
+| Python 如何处理回调、绑定和错误？ | [Python SDK](../sdk/python.md) |

@@ -2,7 +2,7 @@
 
 让两个进程一起算出 `3 + 5`。这次把两个模块装进同一个包：`engine` 提供 `demo.arithmetic`，`client` 等它可用后调用 `add`，把返回值写进自己的数据目录。最后撤回一次许可，观察消费者如何等待和恢复。
 
-本例使用 [Python 模块 SDK](../../sdk/python/README.md) 处理协议读写、并发、取消和关机。它是可选实现；换语言时对照[进程协议](../protocol/README.md)即可。请按[准备宿主](getting-started.md#准备宿主)设置 `HOST` 和 `TENON`。在普通用户的新练习目录使用 Bash 和 `/usr/bin/python3` 3.11+。
+本例使用 [Python 模块 SDK](../sdk/python.md) 处理协议读写、并发、取消和关机。它是可选实现；换语言时对照[进程协议](../protocol/README.md)即可。请按[准备宿主](getting-started.md#准备宿主)设置 `HOST` 和 `TENON`。在普通用户的新练习目录使用 Bash 和 `/usr/bin/python3` 3.11+。
 
 ## 准备交付目录
 
