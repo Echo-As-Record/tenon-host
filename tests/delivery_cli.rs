@@ -288,3 +288,62 @@ assert confirm(upgrade,b'yes\n','newer')==0 and content()=='changed'
     assert!(ok(p, &["status"]).contains("integrity=verified"));
     ok(p, &["uninstall", "demo.app"]);
 }
+
+#[test]
+fn live_git_confirmation_uses_one_reader_and_the_reviewed_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let src = source("app", "");
+    ok(root.path(), &["init"]);
+    let output = Command::new("/usr/bin/python3")
+        .args(["-IB", "-c", r#"
+import os,pty,select,subprocess,sys,time,json
+from pathlib import Path
+exe,source=sys.argv[1:]
+def git(*args):
+    return subprocess.check_output(['git','-c','core.hooksPath=/dev/null','-c','user.name=Test',
+        '-c','user.email=test@example.invalid',*args],cwd=source,
+        env={**os.environ,'GIT_CONFIG_GLOBAL':'/dev/null','GIT_CONFIG_NOSYSTEM':'1'}).strip().decode()
+def commit(value):
+    (Path(source)/'asset').write_text(value)
+    git('add','--all');git('commit','--quiet','-m',value)
+    return git('rev-parse','HEAD')
+git('init','-q','-b','dev')
+first=commit('first')
+master,slave=pty.openpty()
+proc=subprocess.Popen([exe,'run'],stdin=slave,stdout=slave,stderr=slave)
+os.close(slave)
+def send(line): os.write(master,(line+'\n').encode())
+def expect(marker):
+    data=b''
+    end=time.monotonic()+8
+    while marker not in data:
+        assert select.select([master],[],[],max(0,end-time.monotonic()))[0],data
+        data+=os.read(master,4096)
+    return data
+def installed(): return json.loads(Path('state/deployment.json').read_text())['active']
+try:
+    install='install --git '+source+' --ref dev'
+    send(install); assert first.encode() in expect(b'[y/N]')
+    send('status');expect(b'ok\r\n')
+    send('');expect(b'cancelled');assert not installed()
+    send(install);expect(b'[y/N]');second=commit('second')
+    send('yes');expect(b'ok\r\n')
+    assert installed()['demo.app']['git']['commit']==first
+    send('status');assert b'demo.app.worker Stopped' in expect(b'ok\r\n')
+    send('upgrade demo.app');assert second.encode() in expect(b'[y/N]')
+    send('n');expect(b'cancelled');assert installed()['demo.app']['git']['commit']==first
+    send('upgrade demo.app');expect(b'[y/N]');send('y');expect(b'ok\r\n')
+    assert installed()['demo.app']['git']['commit']==second
+    send('uninstall demo.app');expect(b'ok\r\n');assert not installed()
+    send(install);expect(b'[y/N]');send('stop');assert proc.wait(timeout=5)==0
+    assert not installed() and not any(Path('packages').glob('*/*'))
+finally:
+    proc.kill();proc.wait();os.close(master)
+"#, env!("CARGO_BIN_EXE_tenon"), src.path().to_str().unwrap()])
+        .current_dir(root.path()).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

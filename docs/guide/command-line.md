@@ -22,7 +22,7 @@ tenon --root "$HOME/tenon-data" status
 (cd "$HOME/tenon-data" && tenon status)
 ```
 
-运行目录由宿主独占。安装、检查更新、升级和卸载之前，先在控制台输入 `stop`，等宿主退出。下文把需要取得这把锁的 Shell 操作称为「离线」，它们仍然可以访问网络。
+运行目录由宿主独占。安装、升级和卸载可直接在控制台进行；若要在 Shell 中操作同一运行根（包括 `tenon outdated`），先输入 `stop` 等宿主退出。下文把需要取得这把锁的 Shell 操作称为「离线」，它们仍然可以访问网络。
 
 ## 装一个包，启动两个模块
 
@@ -47,7 +47,7 @@ tenon install "$PACKAGE_DIR" --grant-all --enable
 | 模块 | `demo.pipe.source`、`demo.pipe.client` | 分别启用、停用、配置或授权 |
 | 服务 | `demo.bytes` | 授权时指明允许提供或消费的能力 |
 
-`--grant-all` 给这两个模块授予匹配的提供和消费许可。它只计算一次，但可能同时修改已有模块的许可，或间接连通原有模块。需要逐项控制时省略它，按[两端分别授权](services.md#两端分别授权)操作。`--enable` 只保存启用意图，安装时不会运行程序。
+`--grant-all` 给这两个模块授予匹配的提供和消费许可。它只计算一次，但可能同时修改已有模块的许可，或间接连通原有模块。需要逐项控制时省略它，按[两端分别授权](services.md#两端分别授权)操作。这里是离线安装，`--enable` 只保存启用意图，安装时不会运行程序。
 
 ```bash
 tenon status
@@ -93,6 +93,21 @@ status
 
 这些启停和授权命令也能在停机后加 `tenon` 前缀执行。要[补充可选依赖](../reference/cli.md#set-requires)，则必须停机后用 `tenon set-requires MODULE FILE`，它不会代为授权。
 
+## 不退出宿主更新程序
+
+上面的示例传输结束后，可以在原控制台试下面两条命令，逐条等待结果：
+
+```text
+upgrade demo.pipe
+restart demo.pipe.source --cascade
+```
+
+来源未变化时，第一条显示 `unchanged`，不重启任何模块。第二条会重启提供者；它是客户端唯一的必要提供者，所以这里明确允许客户端一起停止并在依赖恢复后启动。输入 `status` 核对状态。
+
+若要从空宿主开始，也可以在仓库根目录执行 `tenon --root "$HOME/tenon-practice" run`（先确认这个练习根已初始化、没有运行中的宿主且未安装示例），然后在控制台输入 `install ./examples/pipe --grant-all --enable`。核对预览后按 `y` 确认。要移除练习包时输入 `uninstall demo.pipe`。控制台不展开 Shell 变量或引号。
+
+更新有持久数据的应用前，先确认备份和存储兼容性。在线替换并非零中断，失败后可能需要停机恢复，见[在线升级](../reference/cli.md#upgrade)。
+
 ## 检查更新和升级
 
 对有业务数据的实例，先暂停写入，等在途任务结束。然后在控制台输入：
@@ -125,7 +140,7 @@ tenon install --git "$URL" --ref dev --enable
 `inspect` 不执行包代码，也不是安装的必经步骤。可用标签或完整提交号代替分支。记录分支不代表后台自动更新；以后仍用 `tenon upgrade 包名` 主动更新。
 
 - **自动化**：安装和升级在非交互环境中需要 `--yes`。要限定已审阅的交付内容，另加 `--expected-fingerprint "$FP"`，其中 `FP` 是完整的 `sha256-v1:…` 值。只用 `--yes` 会批准当次取到的快照。
-- **代理**：Git 获取可以使用 Shell 的 HTTPS 代理。若模块在启动时也要下载依赖，用 `tenon run --inherit-proxy`。`upgrade` 和 `recover` 在验证时也可加此选项。它对本次启动的所有模块生效，代理地址可能含凭据，先核对[传递范围](../reference/configuration.md#启动环境与缓存)。
+- **代理**：Git 获取可以使用 Shell 的 HTTPS 代理。若模块在启动时也要下载依赖，用 `tenon run --inherit-proxy`。离线 `upgrade` 和 `recover` 在验证时也可加此选项。它对本次启动的所有模块生效，代理地址可能含凭据，先核对[传递范围](../reference/configuration.md#启动环境与缓存)。
 
 ## 卸载练习包
 

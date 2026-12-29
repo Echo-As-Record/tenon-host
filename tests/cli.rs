@@ -50,6 +50,7 @@ fn help_does_not_need_or_lock_a_deployment() {
         "disable",
         "run",
         "stop",
+        "restart",
         "outdated",
         "upgrade",
         "recover",
@@ -92,14 +93,16 @@ fn console_help_only_lists_available_commands_and_keeps_input_open() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"help\nhelp enable\nhelp install\nstatus\nstop\n")
+        .write_all(b"help\nhelp enable\nhelp install\nhelp upgrade\nhelp recover\nstatus\nstop\n")
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("Usage: enable MODULE") && text.contains("stop"));
-    assert!(!text.contains("install"));
-    assert_eq!(text.lines().filter(|s| *s == "ok").count(), 3);
+    assert!(text.contains("Usage: install DIR") && text.contains("Usage: upgrade PACKAGE"));
+    assert!(text.contains("--cascade") && text.contains("restart") && text.contains("uninstall"));
+    assert!(!text.contains("--inherit-proxy") && !text.contains("Usage: recover"));
+    assert_eq!(text.lines().filter(|s| *s == "ok").count(), 5);
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
