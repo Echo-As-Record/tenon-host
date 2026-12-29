@@ -56,13 +56,13 @@ const TOPICS: &[Topic] = &[
     },
     Topic {
         name: "install",
-        scope: Shell,
+        scope: Both,
         summary: "Install a new package",
         usage: &[
             "install DIR [OPTIONS]",
             "install --git URL [--ref REF] [OPTIONS]",
         ],
-        detail: "  --enable       Enable all new modules on the next run.\n  --grant-all    Grant both directions for compatible services involving new\n                 modules once. May also connect existing peers. Review the plan.\nBy default modules are disabled and receive no permissions. Installation never\nruns module code. Service grants do not replace application user permissions.",
+        detail: "  --enable       Enable new modules (scheduled immediately in the console).\n  --grant-all    Grant both directions for compatible services involving new\n                 modules once. May also connect existing peers. Review the plan.\nBy default modules are disabled and receive no permissions. Offline installation\nnever runs module code. Service grants do not replace application user permissions.",
     },
     Topic {
         name: "outdated",
@@ -73,14 +73,14 @@ const TOPICS: &[Topic] = &[
     },
     Topic {
         name: "upgrade",
-        scope: Shell,
+        scope: Both,
         summary: "Replace a package and verify enabled targets",
         usage: &[
             "upgrade PACKAGE [OPTIONS]",
             "upgrade DIR [OPTIONS]",
             "upgrade --git URL [--ref REF] [OPTIONS]",
         ],
-        detail: "PACKAGE uses the recorded source. DIR or --git replaces the source; use ./demo.calc\nfor a directory named demo.calc. Same-version and downgrade allowed.\nApproval also confirms storage compatibility. Back up first. Verification may\nrun modules and change data. On failure check status; rollback is not automatic.\nAfter success use tenon run to start the host.",
+        detail: "PACKAGE uses the recorded source. DIR or --git replaces the source; use ./demo.calc\nfor a directory named demo.calc. Same-version and downgrade allowed.\nApproval also confirms storage compatibility. Back up first. Verification may\nrun modules and change data. On failure check status; rollback is not automatic.\nConsole: only the package is replaced; the host keeps running.",
     },
     Topic {
         name: "recover",
@@ -91,7 +91,7 @@ const TOPICS: &[Topic] = &[
     },
     Topic {
         name: "uninstall",
-        scope: Shell,
+        scope: Both,
         summary: "Remove a package, keeping configuration and data",
         usage: &["uninstall PACKAGE [--cascade]"],
         detail: "Removes the program and its deployment policies, not data, config or cache.\n--cascade accepts blocked dependents; it does not uninstall them.",
@@ -145,6 +145,13 @@ const TOPICS: &[Topic] = &[
         detail: "Keeps the root locked. Type help, status or stop in this terminal. Closing\nstandard input stops console input, not the host. SIGINT and SIGTERM request shutdown.",
     },
     Topic {
+        name: "restart",
+        scope: Console,
+        summary: "Restart one enabled module in the running host",
+        usage: &["restart MODULE [--cascade]"],
+        detail: "Drain and restart with fresh configuration. Check status for readiness.\n--cascade accepts temporary interruption of required dependents.",
+    },
+    Topic {
         name: "stop",
         scope: Console,
         summary: "Shut down the host cleanly",
@@ -190,7 +197,11 @@ fn show(command: Option<&str>, view: View) -> io::Result<()> {
                 "  --yes          Approve without prompting. Required without an interactive TTY.\n  --expected-fingerprint FP\n                 Require a specific sha256-v1: digest. The approved snapshot is\n                 always fingerprinted. Press Enter to cancel at the prompt."
             );
         }
-        if matches!(name, "run" | "upgrade" | "recover") {
+        if name == "upgrade" && view == View::Online {
+            println!(
+                "  --cascade      Allow temporary loss of required services during replacement.\n                 The host keeps the proxy policy of the current run."
+            );
+        } else if matches!(name, "run" | "upgrade" | "recover") {
             println!(
                 "  --inherit-proxy  Pass HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY and their\n                   lowercase forms to all modules started by this invocation.\n                   Proxy addresses may include credentials."
             );

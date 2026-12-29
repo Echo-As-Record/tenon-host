@@ -50,15 +50,15 @@ impl Offer {
         if now >= self.expires {
             return false;
         }
-        let Some(source) = slots[&self.creator].live.as_ref() else {
+        let Some(source) = slots.get(&self.creator).and_then(|slot| slot.live.as_ref()) else {
             return false;
         };
         source.drain.is_none()
             && source.process.peer.instance() == self.instance
             && source.view.binding(&self.instance, &self.binding.id) == Some(&self.binding)
-            && slots[&self.binding.provider]
-                .live
-                .as_ref()
+            && slots
+                .get(&self.binding.provider)
+                .and_then(|slot| slot.live.as_ref())
                 .is_some_and(|target| {
                     target.drain.is_none()
                         && target.process.peer.instance() == self.binding.instance

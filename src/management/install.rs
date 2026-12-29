@@ -9,10 +9,11 @@ struct Options {
     enable: bool,
     grant_all: bool,
     inherit_proxy: bool,
+    cascade: bool,
 }
 
 impl Options {
-    fn parse(upgrade: bool, mut args: &[&str]) -> io::Result<Self> {
+    fn parse(upgrade: bool, online: bool, mut args: &[&str]) -> io::Result<Self> {
         let mut options = Self::default();
         while let [flag, rest @ ..] = args {
             args = rest;
@@ -22,7 +23,8 @@ impl Options {
                     options.expected = Some(Approval::parse(value)?);
                     args = tail;
                 }
-                "--inherit-proxy" if upgrade && !options.inherit_proxy => {
+                "--cascade" if online && upgrade && !options.cascade => options.cascade = true,
+                "--inherit-proxy" if !online && upgrade && !options.inherit_proxy => {
                     options.inherit_proxy = true
                 }
                 "--yes" if !options.yes => options.yes = true,
@@ -51,14 +53,7 @@ impl Options {
         // Tokio 的阻塞池，否则取消后主程序仍要等到下一行输入才退出。
         let mut interrupt =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-        if upgrade {
-            print!(
-                "Modules may modify persistent data. Confirm storage compatibility and upgrade? [y/N] "
-            );
-        } else {
-            print!("Approve this package and the changes above? [y/N] ");
-        }
-        io::stdout().flush()?;
+        prompt(upgrade)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             let mut answer = String::new();
@@ -69,13 +64,27 @@ impl Options {
             _ = interrupt.recv() => return Err(io::ErrorKind::Interrupted.into()),
             result = rx => result.map_err(io::Error::other)??,
         };
-        if answer.ends_with('\n')
-            && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-        {
-            Ok(())
-        } else {
-            Err(invalid("cancelled; deployment unchanged"))
-        }
+        approved(&answer)
+    }
+}
+
+pub(super) fn prompt(upgrade: bool) -> io::Result<()> {
+    if upgrade {
+        print!(
+            "Modules may modify persistent data. Confirm storage compatibility and upgrade? [y/N] "
+        );
+    } else {
+        print!("Approve this package and the changes above? [y/N] ");
+    }
+    io::stdout().flush()
+}
+
+pub(super) fn approved(answer: &str) -> io::Result<()> {
+    if answer.ends_with('\n') && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    {
+        Ok(())
+    } else {
+        Err(invalid("cancelled; deployment unchanged"))
     }
 }
 
@@ -119,14 +128,58 @@ fn policies(
     Ok((modules, added))
 }
 
-pub(super) async fn apply(
-    root: Root,
+/// 工作线程只准备候选，不发布记录。守卫在取消或预检失败时回收本次暂存。
+pub(super) struct Candidate {
+    pub id: String,
+    pub state: StateFile,
+    pub deployment: Deployment,
+    added: BTreeSet<ModuleId>,
+    guard: storage::Stage,
+    options: Options,
+}
+
+impl Candidate {
+    pub fn needs_approval(&self) -> bool {
+        !self.options.yes
+    }
+    pub fn cascade(&self) -> bool {
+        self.options.cascade
+    }
+
+    pub fn preflight(&self, root: &Root) -> io::Result<()> {
+        let installed = &self.state.active[&self.id];
+        installed
+            .fingerprint
+            .verify(&storage::location(root.path(), &self.id, installed)?)?;
+        for name in installed.modules.keys() {
+            let id = name
+                .parse::<ModuleId>()
+                .map_err(|_| invalid("invalid module id"))?;
+            let m = &self.deployment.require(&id)?.module;
+            if self.added.contains(&id) {
+                root.initialize_data(m)?;
+            }
+            requirements::preflight(root, m, &self.deployment.paths[&id])?;
+        }
+        Ok(())
+    }
+
+    pub fn publish(self, base: &Path) -> io::Result<(StateFile, Deployment)> {
+        // rename 成功而 fsync 失败时不能删除可能已生效的程序。
+        self.guard.keep();
+        storage::save(base, &self.state)?;
+        Ok((self.state, self.deployment))
+    }
+}
+
+pub(super) async fn prepare(
+    root: &Root,
     mut state: StateFile,
-    old: Catalog,
-    isolated: &BTreeSet<String>,
+    old: &Catalog,
     upgrade: bool,
+    online: bool,
     args: &[&str],
-) -> io::Result<()> {
+) -> io::Result<Option<Candidate>> {
     let base = root.path();
     let tracked = match args {
         [id, tail @ ..] if upgrade && id.parse::<PackageId>().is_ok() => Some((*id, tail)),
@@ -146,7 +199,7 @@ pub(super) async fn apply(
     } else {
         Input::parse(args)?
     };
-    let options = Options::parse(upgrade, rest)?;
+    let options = Options::parse(upgrade, online, rest)?;
     let snapshot = source.fetch(base).await?;
     let (candidate, fp) = storage::inspect(snapshot.path())?;
     let id = candidate.id().to_string();
@@ -166,13 +219,23 @@ pub(super) async fn apply(
             "install requires absent package, upgrade requires installed package",
         ));
     }
-    if tracked.is_some()
-        && let Some(previous) = prior
-        && !isolated.contains(&id)
-        && previous.fingerprint.label() == fp
+    if let Some(previous) = prior
+        && previous
+            .modules
+            .keys()
+            .all(|name| name.parse::<ModuleId>().is_ok_and(|m| old.contains_key(&m)))
     {
-        println!("{id} unchanged fingerprint={fp}");
-        return Ok(());
+        // 离线入口刚核验过旧包；在线目录可能已经运行很久，不能在旧包损坏时
+        // 按正常升级沿用许可，须先停机核对隔离状态。
+        if online {
+            previous
+                .fingerprint
+                .verify(&storage::location(base, &id, previous)?)?;
+        }
+        if tracked.is_some() && previous.fingerprint.label() == fp {
+            println!("{id} unchanged fingerprint={fp}");
+            return Ok(None);
+        }
     }
     let approval = Approval::parse(&fp)?;
     let directory = match &snapshot {
@@ -186,7 +249,7 @@ pub(super) async fn apply(
     }
     let git = snapshot.origin().cloned();
     drop(snapshot);
-    let (modules, added) = policies(&root, &pkg, prior, &old, options.enable)?;
+    let (modules, added) = policies(root, &pkg, prior, old, options.enable)?;
     if let Some(previous) = prior {
         // 同版替换和降版也走同一份兼容确认、审批与恢复日志。
         if previous
@@ -222,10 +285,10 @@ pub(super) async fn apply(
     if options.grant_all {
         plan::grant_all(&mut state, new, &added)?;
     }
-    plan::show(&state, &id, &old, new, options.grant_all);
+    plan::show(&state, &id, old, new, options.grant_all);
     let waiting = blocked(new);
     if upgrade {
-        protect(&old, new)?;
+        protect(old, new)?;
         if pkg.modules().iter().any(|m| waiting.contains_key(&m.id)) {
             return Err(invalid("resolve pending dependencies before upgrading"));
         }
@@ -234,20 +297,32 @@ pub(super) async fn apply(
             println!("  {module} waiting {needs:?}");
         }
     }
-    options.confirm(upgrade).await?;
-    let installed = &state.active[&id];
-    installed
-        .fingerprint
-        .verify(&storage::location(base, &id, installed)?)?;
-    for m in pkg.modules() {
-        if added.contains(&m.id) {
-            root.initialize_data(m)?;
-        }
-        requirements::preflight(&root, &new[&m.id].module, &deployment.paths[&m.id])?;
-    }
-    // 程序、批量许可及启用意图共用一次发布。rename 成功而 fsync 失败时不能删除程序。
-    guard.keep();
-    storage::save(base, &state)?;
+    Ok(Some(Candidate {
+        id,
+        state,
+        deployment,
+        added,
+        guard,
+        options,
+    }))
+}
+
+pub(super) async fn apply(
+    root: Root,
+    state: StateFile,
+    old: Catalog,
+    upgrade: bool,
+    args: &[&str],
+) -> io::Result<()> {
+    let Some(candidate) = prepare(&root, state, &old, upgrade, false, args).await? else {
+        return Ok(());
+    };
+    candidate.options.confirm(upgrade).await?;
+    candidate.preflight(&root)?;
+    let inherit_proxy = candidate.options.inherit_proxy;
+    let id = candidate.id.clone();
+    let (state, deployment) = candidate.publish(root.path())?;
+    let version = state.active[&id].version.clone();
     if upgrade {
         console::run(
             root,
@@ -255,12 +330,12 @@ pub(super) async fn apply(
             deployment.catalog,
             deployment.paths,
             true,
-            options.inherit_proxy,
+            inherit_proxy,
         )
         .await?;
-        println!("Upgrade completed: {id} {}", pkg.version);
+        println!("Upgrade completed: {id} {version}");
     } else {
-        println!("Installed {id} {}", pkg.version);
+        println!("Installed {id} {version}");
     }
     Ok(())
 }

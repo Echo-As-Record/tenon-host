@@ -89,6 +89,16 @@ pub struct Root {
     settings: Value,
 }
 impl Root {
+    /// 交付工作线程共享同一个已上锁的目录描述，不重新打开路径获取第二把锁。
+    pub(crate) fn for_delivery(&self) -> io::Result<Self> {
+        self.check_directories()?;
+        Ok(Self {
+            path: self.path.clone(),
+            _lock: self._lock.try_clone()?,
+            settings: self.settings.clone(),
+        })
+    }
+
     fn locked(path: &Path, require_config: bool) -> io::Result<Self> {
         // 去掉末尾的 / 和 /.，避免 symlink_metadata 跟随末级链接。
         let path: PathBuf = path.components().collect();

@@ -1,4 +1,5 @@
 use super::*;
+mod online;
 use crate::lifecycle::State;
 use std::{
     io::{BufRead, Read},
@@ -10,7 +11,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-fn commands() -> mpsc::Receiver<String> {
+fn commands() -> mpsc::Receiver<(Instant, String)> {
     let (tx, rx) = mpsc::channel(8);
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
@@ -18,7 +19,7 @@ fn commands() -> mpsc::Receiver<String> {
             let mut line = String::new();
             match input.by_ref().take(4097).read_line(&mut line) {
                 Ok(1..=4096) => {
-                    if tx.blocking_send(line).is_err() {
+                    if tx.blocking_send((Instant::now(), line)).is_err() {
                         break;
                     }
                 }
@@ -38,6 +39,12 @@ fn control(host: &mut Host, root: &Path, state: &mut StateFile, line: &str) -> i
         ["help", ..] => return Err(invalid("usage: help [COMMAND]")),
         ["stop"] => return Ok(true),
         ["status"] => {
+            if let Some(up) = &state.pending {
+                println!(
+                    "{} pending verification; stop and recover if verification fails",
+                    up.package
+                );
+            }
             for (pkg, installed) in &state.active {
                 if installed.modules.keys().any(|name| {
                     name.parse::<ModuleId>()
@@ -111,12 +118,66 @@ impl Verification {
             end: now + interval,
         }
     }
+    fn start(host: &Host, selected: &BTreeSet<ModuleId>) -> Self {
+        let budgets = selected
+            .iter()
+            .map(|id| (id.clone(), host.startup_budget(id)))
+            .collect();
+        Self::new(budgets, Instant::now())
+    }
+    fn ready(
+        &mut self,
+        host: &Host,
+        targets: &BTreeSet<ModuleId>,
+        selected: &BTreeSet<ModuleId>,
+    ) -> io::Result<bool> {
+        if targets.iter().all(|id| host.state(id) == State::Ready) {
+            return Ok(true);
+        }
+        let now = Instant::now();
+        for id in selected {
+            if host.state(id) == State::Ready {
+                self.observe(id, now);
+            }
+        }
+        if now >= self.end || targets.iter().any(|id| host.state(id) == State::Failed) {
+            return Err(invalid("upgrade unverified: repair deployment and recover"));
+        }
+        Ok(false)
+    }
     fn observe(&mut self, id: &ModuleId, now: Instant) {
         if let Some(last) = self.remaining.remove(id) {
             // 下一层可能并行启动；已就绪的慢模块不再放宽后续窗口。
             self.end = now + self.remaining.values().copied().max().unwrap_or(last);
         }
     }
+}
+
+fn verification_scope(
+    catalog: &Catalog,
+    pkg: &Installed,
+) -> (BTreeSet<ModuleId>, BTreeSet<ModuleId>) {
+    let targets: BTreeSet<_> = catalog
+        .keys()
+        .filter(|id| pkg.modules.get(id.as_str()).is_some_and(|p| p.enabled))
+        .cloned()
+        .collect();
+    let mut selected = targets.clone();
+    loop {
+        let before = selected.len();
+        for id in selected.clone() {
+            let e = &catalog[&id];
+            for (candidate, p) in catalog {
+                if e.module.requires.iter().any(|r| e.eligible(r, p).is_some()) {
+                    selected.insert(candidate.clone());
+                }
+            }
+        }
+        if selected.len() == before {
+            break;
+        }
+    }
+    (targets, selected)
 }
 
 async fn verify(
@@ -129,37 +190,32 @@ async fn verify(
     if state.pending.is_none() {
         return Ok(());
     }
-    let budgets = selected
-        .iter()
-        .map(|id| (id.clone(), host.startup_budget(id)))
-        .collect();
-    let mut progress = Verification::new(budgets, Instant::now());
+    let mut progress = Verification::start(host, selected);
     loop {
         host.tick().await;
-        if targets.iter().all(|id| host.state(id) == State::Ready) {
+        if progress.ready(host, targets, selected)? {
             break;
-        }
-        let now = Instant::now();
-        for id in selected {
-            if host.state(id) == State::Ready {
-                progress.observe(id, now);
-            }
-        }
-        if now >= progress.end || targets.iter().any(|id| host.state(id) == State::Failed) {
-            return Err(invalid("upgrade unverified: repair deployment and recover"));
         }
         sleep(Duration::from_millis(5)).await;
     }
+    check_candidate(root, state)?;
+    finish_upgrade(root, state)?;
+    storage::collect(root, state)
+}
+
+fn check_candidate(root: &Path, state: &StateFile) -> io::Result<()> {
     // 最终提交前再次核对成品；隔离的目标不能进入此处。
     let pending = state.pending.as_ref().unwrap();
     let pkg = &state.active[&pending.package];
     let path = storage::location(root, &pending.package, pkg)?;
     pkg.fingerprint.verify(&path)?;
-    storage::check_retirement(root, &pending.package, &pending.previous)?;
+    storage::check_retirement(root, &pending.package, &pending.previous)
+}
+
+fn finish_upgrade(root: &Path, state: &mut StateFile) -> io::Result<()> {
     let up = state.pending.take().unwrap();
     state.garbage.push((up.package, up.previous));
-    storage::save(root, state)?;
-    storage::collect(root, state)
+    storage::save(root, state)
 }
 
 pub(super) async fn run(
@@ -194,31 +250,7 @@ pub(super) async fn run(
         if deferred {
             eprintln!("tenon: upgrade pending; verification deferred, management restricted");
         }
-        targets = catalog
-            .keys()
-            .filter(|id| {
-                state.active[&up.package]
-                    .modules
-                    .get(id.as_str())
-                    .is_some_and(|p| p.enabled)
-            })
-            .cloned()
-            .collect();
-        selected.clone_from(&targets);
-        loop {
-            let before = selected.len();
-            for id in selected.clone() {
-                let e = &catalog[&id];
-                for (candidate, p) in &catalog {
-                    if e.module.requires.iter().any(|r| e.eligible(r, p).is_some()) {
-                        selected.insert(candidate.clone());
-                    }
-                }
-            }
-            if selected.len() == before {
-                break;
-            }
-        }
+        (targets, selected) = verification_scope(&catalog, pkg);
     }
     if verify_only {
         for (id, entry) in &mut catalog {
@@ -246,21 +278,11 @@ pub(super) async fn run(
         if verify_only {
             return Ok(());
         }
-        let mut input = commands();
-        loop {
-            host.tick().await;
-            tokio::select! {
-            _=term.recv()=>break,
-            _=interrupt.recv()=>break,
-            Some(line)=input.recv()=>match control(&mut host,&dir,&mut state,&line){
-            Ok(true)=>break,Ok(false)=>println!("ok"),
-            Err(e) if e.kind()==io::ErrorKind::InvalidData=>eprintln!("{e}"),
-            Err(e)=>return Err(e)
-            },
-            _=sleep(Duration::from_millis(5))=>{}
-            }
+        tokio::select! {
+            result = online::serve(&mut host, &dir, &mut state) => result,
+            _ = term.recv() => Ok(()),
+            _ = interrupt.recv() => Ok(()),
         }
-        Ok(())
     }
     .await;
     host.shutdown().await;

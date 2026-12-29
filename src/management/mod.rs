@@ -45,13 +45,13 @@ struct Installed {
     fingerprint: Approval,
     modules: BTreeMap<String, Policy>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Upgrade {
     package: String,
     previous: Installed,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateFile {
     format: u8,
@@ -150,6 +150,23 @@ impl StateFile {
             isolated,
         })
     }
+    fn remove_package(
+        &mut self,
+        base: &Path,
+        id: &str,
+        old: &Catalog,
+        cascade: bool,
+    ) -> io::Result<Deployment> {
+        let removed = self.active.remove(id).ok_or(invalid("unknown package"))?;
+        let deployment = self.deployment(base)?;
+        if !cascade {
+            protect(old, &deployment.catalog)?;
+        }
+        storage::check_retirement(base, id, &removed)?;
+        self.garbage.push((id.to_string(), removed));
+        Ok(deployment)
+    }
+
     fn change(&mut self, words: &[&str]) -> io::Result<ModuleId> {
         let name = *words.get(1).ok_or(invalid("missing module"))?;
         let id = name
@@ -402,15 +419,10 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
             state.set_requires(&root, name, Path::new(source))?;
         }
         [action @ ("install" | "upgrade"), args @ ..] => {
-            return install::apply(root, state, old, &isolated, *action == "upgrade", args).await;
+            return install::apply(root, state, old, *action == "upgrade", args).await;
         }
         ["uninstall", id] | ["uninstall", id, "--cascade"] => {
-            let removed = state.active.remove(*id).ok_or(invalid("unknown package"))?;
-            if args.len() == 2 {
-                protect(&old, &state.deployment(base)?.catalog)?;
-            }
-            storage::check_retirement(base, id, &removed)?;
-            state.garbage.push((id.to_string(), removed));
+            state.remove_package(base, id, &old, args.len() == 3)?;
             storage::save(base, &state)?;
             storage::collect(base, &mut state)?;
         }

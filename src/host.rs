@@ -6,17 +6,23 @@ use crate::{
     integrity::{Approval, LaunchChecks},
     lifecycle::{Instance, Retry, Shutdown, State, reject, success},
 };
+mod changes;
 mod pipes;
 mod routing;
 use crate::rpc::Incoming;
-use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::PathBuf,
+    time::Duration,
+};
 use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
 
 struct Live {
     pipe_rate: pipes::Rate,
     process: Instance,
     view: View,
-    wait_for: std::collections::BTreeSet<ModuleId>,
+    wait_for: BTreeSet<ModuleId>,
     drain: Option<(Instant, &'static str)>,
 }
 #[derive(Default)]
@@ -26,19 +32,30 @@ struct Slot {
     checking: Option<oneshot::Receiver<bool>>,
     retiring: Option<JoinHandle<io::Result<Shutdown>>>,
     last_shutdown: Option<Shutdown>,
+    // 不能用重试或重新启用来解除未确认回收的状态。
+    reap_error: Option<String>,
+    paused: bool,
     retry: Retry,
     after: Option<Instant>,
     fault: Option<String>,
 }
 
 impl Slot {
+    fn reset_retry(&mut self) {
+        self.fault = None;
+        self.after = None;
+        self.retry = Retry::default();
+    }
+
     async fn finish_retiring(&mut self) {
-        if let Some(task) = self.retiring.take() {
-            match task.await {
-                Ok(Ok(outcome)) => self.last_shutdown = Some(outcome),
-                _ => {
-                    self.fault = Some("reap failed".into());
-                    self.after = None;
+        if let Some(task) = &mut self.retiring {
+            let result = task.await.map_err(io::Error::other).flatten();
+            self.retiring = None;
+            match result {
+                Ok(outcome) => self.last_shutdown = Some(outcome),
+                Err(e) => {
+                    self.last_shutdown = None;
+                    self.reap_error = Some(format!("reap failed: {e}"));
                 }
             }
         }
@@ -58,11 +75,7 @@ pub struct Host {
     pub startup: Duration,
 }
 impl Host {
-    pub fn new(
-        root: Root,
-        catalog: Catalog,
-        paths: BTreeMap<ModuleId, PathBuf>,
-    ) -> io::Result<Self> {
+    fn check_deployment(catalog: &Catalog, paths: &BTreeMap<ModuleId, PathBuf>) -> io::Result<()> {
         if catalog.iter().any(|(id, e)| {
             id != &e.module.id
                 || !paths.contains_key(id)
@@ -71,6 +84,14 @@ impl Host {
         }) {
             return Err(invalid("invalid deployment"));
         }
+        Ok(())
+    }
+    pub fn new(
+        root: Root,
+        catalog: Catalog,
+        paths: BTreeMap<ModuleId, PathBuf>,
+    ) -> io::Result<Self> {
+        Self::check_deployment(&catalog, &paths)?;
         let slots = catalog
             .keys()
             .map(|id| (id.clone(), Slot::default()))
@@ -102,6 +123,8 @@ impl Host {
             State::Stopping
         } else if let Some(l) = &s.live {
             l.process.state()
+        } else if s.reap_error.is_some() {
+            State::Failed
         } else if !self.catalog[id].enabled {
             State::Stopped
         } else if s.fault.is_some() {
@@ -114,7 +137,8 @@ impl Host {
         self.slots[id].last_shutdown
     }
     pub fn fault(&self, id: &ModuleId) -> Option<&str> {
-        self.slots[id].fault.as_deref()
+        let s = &self.slots[id];
+        s.reap_error.as_deref().or(s.fault.as_deref())
     }
     pub fn instance(&self, id: &ModuleId) -> Option<&str> {
         Some(self.slots.get(id)?.live.as_ref()?.process.peer.instance())
@@ -132,16 +156,12 @@ impl Host {
             return Err(invalid("unknown module"));
         }
         if on {
-            self.root.check_data(&self.catalog[id].module)?;
-        }
-        if !on && !cascade {
-            let mut future = self.ready.clone();
-            future.remove(id);
-            if self.slots.iter().any(|(k, s)| {
-                k != id && s.live.is_some() && !self.catalog[k].satisfied(&self.catalog, &future)
-            }) {
-                return Err(invalid("required by running module"));
+            if self.slots[id].reap_error.is_some() {
+                return Err(invalid("previous instance not reaped"));
             }
+            self.root.check_data(&self.catalog[id].module)?;
+        } else if !cascade && !self.impact(&BTreeSet::from([id.clone()])).is_empty() {
+            return Err(invalid("required by running module"));
         }
         Ok(())
     }
@@ -149,12 +169,9 @@ impl Host {
         self.check_enabled(id, on, cascade)?;
         self.catalog.get_mut(id).unwrap().enabled = on;
         let s = self.slots.get_mut(id).unwrap();
-        s.fault = None;
-        s.after = None;
-        s.retry = Retry::default();
+        s.reset_retry();
         if !on {
             s.checking = None;
-            self.ready.remove(id);
             self.drain(id, "disabled");
             self.reconcile();
         }
@@ -321,10 +338,10 @@ impl Host {
                 }
                 slot.finish_retiring().await;
             }
-            if !self.catalog[id].enabled && slot.live.is_none() {
-                continue;
-            }
             if slot.live.is_none() {
+                if slot.paused || slot.reap_error.is_some() || !self.catalog[id].enabled {
+                    continue;
+                }
                 if slot.fault.is_some() && slot.after.is_none_or(|t| t > Instant::now()) {
                     continue;
                 }
@@ -438,12 +455,11 @@ mod tests {
     use super::*;
     use crate::discovery::Entry;
     use crate::manifest::{PackageManifest, ServiceRequirement};
-    use std::os::unix::fs::PermissionsExt;
+    use std::{os::unix::fs::PermissionsExt, path::Path};
 
-    #[tokio::test]
-    async fn oversized_subscription_retires_only_the_affected_peer() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path();
+    mod changes;
+
+    fn worker(p: &Path) -> Entry {
         let worker = p.join("worker");
         std::fs::write(
             &worker,
@@ -461,15 +477,37 @@ for line in sys.stdin:
         )
         .unwrap();
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let root = Root::open(p).unwrap();
         let pkg: PackageManifest = include_str!("../tests/fixtures/minimal/package.toml")
             .parse()
             .unwrap();
-        let mut consumer = Entry {
+        Entry {
             module: pkg.modules()[0].clone(),
             enabled: true,
             grants: Grants::default(),
-        };
+        }
+    }
+
+    async fn until(h: &mut Host, condition: impl Fn(&Host) -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !condition(h) {
+                h.tick().await;
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn ready(h: &mut Host) {
+        until(h, |h| h.slots.keys().all(|id| h.state(id) == State::Ready)).await;
+    }
+
+    #[tokio::test]
+    async fn oversized_subscription_retires_only_the_affected_peer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        let root = Root::open(p).unwrap();
+        let mut consumer = worker(p);
         let mut other = consumer.clone();
         other.module.id = "demo.minimal.other".parse().unwrap();
         let service: crate::identity::ServiceId = "demo.x".parse().unwrap();
@@ -489,16 +527,6 @@ for line in sys.stdin:
             BTreeMap::from([(c.clone(), p.to_owned()), (o.clone(), p.to_owned())]),
         )
         .unwrap();
-        async fn ready(h: &mut Host) {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while h.slots.keys().any(|id| h.state(id) != State::Ready) {
-                    h.tick().await;
-                    tokio::time::sleep(Duration::from_millis(3)).await;
-                }
-            })
-            .await
-            .unwrap();
-        }
         ready(&mut h).await;
         let original = h.instance(&c).unwrap().to_owned();
         let healthy = h.instance(&o).unwrap().to_owned();
