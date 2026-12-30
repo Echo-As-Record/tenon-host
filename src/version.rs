@@ -134,6 +134,11 @@ impl OfferedVersions {
         Ok(Self { by_major })
     }
 
+    /// 提供许可覆盖整项服务；新增或移除任一主版本都需重新批准。
+    pub(crate) fn same_majors(&self, other: &Self) -> bool {
+        self.by_major.keys().eq(other.by_major.keys())
+    }
+
     /// 返回满足要求的实际声明版本；不跨主版本查找。
     pub fn matching(&self, required: &ServiceVersion) -> Option<ServiceVersion> {
         self.by_major

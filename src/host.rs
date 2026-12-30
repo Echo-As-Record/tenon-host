@@ -133,6 +133,9 @@ impl Host {
             State::Waiting
         }
     }
+    pub(crate) fn paused(&self, id: &ModuleId) -> bool {
+        self.slots[id].paused
+    }
     pub fn last_shutdown(&self, id: &ModuleId) -> Option<Shutdown> {
         self.slots[id].last_shutdown
     }

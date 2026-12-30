@@ -163,14 +163,11 @@ fn explicit_replacement_upgrade_and_reinstallation_do_not_expand_grants() {
     }
     apply(root, SOURCE, true);
     install(root, "gateway", "2.1.0", &opt_in, "", true);
-    // 改动包内的固有需求，应当只移除对应授权，不动另一项部署补充。
+    // 包内需求只提高次版本，许可和独立的部署补充均保留。
     let updated = opt_in.replace("version='1.0'", "version='1.2'");
     install(root, "gateway", "2.2.0", &updated, "", true);
-    let after = invoke(root, &["status"], true);
-    assert!(after.contains("demo.local 1.2 optional=true source=manifest granted=false"));
-    assert!(after.contains("demo.notes 1.1 optional=true source=deployment granted=true"));
-    invoke(root, &["grant", GATEWAY, "consume", "demo.local"], true);
     let granted = invoke(root, &["status"], true);
+    assert!(granted.contains("demo.local 1.2 optional=true source=manifest granted=true"));
     assert!(granted.contains("demo.notes 1.1 optional=true source=deployment granted=true"));
     install(root, "gateway", "3.0.0", "", "", false);
     install(

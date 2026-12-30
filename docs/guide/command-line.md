@@ -13,7 +13,7 @@ tenon help install
 tenon upgrade --help
 ```
 
-`-h` 与 `--help` 等效。帮助和宿主版本查询不打开运行目录，实例正在运行时也可以查。`--version` 显示的是宿主版本，要查应用版本用离线 `status`。
+`-h` 与 `--help` 等效。帮助和宿主版本查询不打开运行目录，实例正在运行时也可以查。`--version` 显示的是宿主版本，要查应用版本用 `status`。
 
 Tenon 默认管理当前目录，不会向上查找。要在别处操作，先写 `--root`，再写命令。例如，下面两条命令查询的是同一个已停机实例：
 
@@ -72,7 +72,7 @@ revoke demo.pipe.client consume demo.bytes
 status
 ```
 
-客户端失去必要服务时先停止，再进入 `Waiting`。控制台的 `ok` 只表示命令已受理，若看到 `Stopping`，等一会再输入 `status`。
+客户端失去必要服务时先停止，再进入 `Waiting`。控制台的 `ok` 只表示命令已受理，若看到 `Stopping`，等一会再输入 `status`。这次等待的原因是客户端缺少 `demo.bytes` 的消费许可。用 `status --verbose` 对照双方的服务声明和许可，也能看到默认省略的正常关机结果 `Graceful`。
 
 这个教学示例的提供者每次启动只响应一次下载。要再传一次，先在客户端等待期间停用提供者，等 `status` 显示它已 `Stopped`：
 
@@ -106,7 +106,7 @@ restart demo.pipe.source --cascade
 
 若要从空宿主开始，也可以在仓库根目录执行 `tenon --root "$HOME/tenon-practice" run`（先确认这个练习根已初始化、没有运行中的宿主且未安装示例），然后在控制台输入 `install ./examples/pipe --grant-all --enable`。核对预览后按 `y` 确认。要移除练习包时输入 `uninstall demo.pipe`。控制台不展开 Shell 变量或引号。
 
-更新有持久数据的应用前，先确认备份和存储兼容性。在线替换并非零中断，失败后可能需要停机恢复，见[在线升级](../reference/cli.md#upgrade)。
+更新有持久数据的应用前，先确认备份和存储兼容性。若替换期间其他包的消费者会暂时失去必要服务，交互式 [upgrade](../reference/cli.md#upgrade) 可以在原计划中确认中断范围，不必重取候选。新版若会让必要依赖一直无法满足，确认中断也不能切换。`restart` 仍须像上例那样显式加 `--cascade` 才能接受中断。
 
 ## 检查更新和升级
 
@@ -124,7 +124,11 @@ tenon outdated demo.pipe
 tenon upgrade demo.pipe
 ```
 
-`upgrade` 会从记录的来源取候选，不必先执行 `outdated`。未改动示例文件时应显示 `unchanged`。即使版本号相同，只要交付内容改变，也会展示升级计划。确认前检查服务、许可和存储兼容性。升级验证可能运行模块并修改数据，验证成功后宿主退出，需要继续服务时再执行 `tenon run`。
+`upgrade` 会从记录的来源取候选，不必先执行 `outdated`。未改动示例文件时应显示 `unchanged`。即使版本号相同，只要交付内容改变，也会展示升级计划。
+
+1. 核对候选指纹、服务变化和[沿用的许可](../reference/deployment.md#从旧版升级)。即使没有新增许可，也要检查预览中因版本匹配而新增的连接。
+2. 若缺少必要许可，按提示逐项批准。若有多种授权方案，核对每个方案会连通哪些模块，输入编号选择，直接回车取消升级。
+3. 等宿主重新检查依赖，再确认最终计划和存储兼容性。验证可能运行模块并修改数据。离线验证成功后宿主退出，需继续服务时再执行 `tenon run`。
 
 如果升级失败，先用 `tenon status` 查看是否显示 `verifying`。若是，排除故障后用 `tenon recover` 重新验证已切换的程序。它不恢复旧版本或旧数据。详见[升级没有完成怎么办](../reference/deployment.md#升级没有完成怎么办)。
 
@@ -139,7 +143,7 @@ tenon install --git "$URL" --ref dev --enable
 
 `inspect` 不执行包代码，也不是安装的必经步骤。可用标签或完整提交号代替分支。记录分支不代表后台自动更新；以后仍用 `tenon upgrade 包名` 主动更新。
 
-- **自动化**：安装和升级在非交互环境中需要 `--yes`。要限定已审阅的交付内容，另加 `--expected-fingerprint "$FP"`，其中 `FP` 是完整的 `sha256-v1:…` 值。只用 `--yes` 会批准当次取到的快照。
+- **自动化**：安装和升级在非交互环境中需要 `--yes`。要限定已审阅的交付内容，另加 `--expected-fingerprint "$FP"`，其中 `FP` 是完整的 `sha256-v1:…` 值。`--yes` 只确认当次计划。升级要补许可时另用 [`--grant` 或 `--grant-all`](../reference/cli.md#upgrade)，在线升级要接受临时中断时另加 `--cascade`。
 - **代理**：Git 获取可以使用 Shell 的 HTTPS 代理。若模块在启动时也要下载依赖，用 `tenon run --inherit-proxy`。离线 `upgrade` 和 `recover` 在验证时也可加此选项。它对本次启动的所有模块生效，代理地址可能含凭据，先核对[传递范围](../reference/configuration.md#启动环境与缓存)。
 
 ## 卸载练习包

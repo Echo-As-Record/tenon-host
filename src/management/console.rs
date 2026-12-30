@@ -38,29 +38,8 @@ fn control(host: &mut Host, root: &Path, state: &mut StateFile, line: &str) -> i
         }
         ["help", ..] => return Err(invalid("usage: help [COMMAND]")),
         ["stop"] => return Ok(true),
-        ["status"] => {
-            if let Some(up) = &state.pending {
-                println!(
-                    "{} pending verification; stop and recover if verification fails",
-                    up.package
-                );
-            }
-            for (pkg, installed) in &state.active {
-                if installed.modules.keys().any(|name| {
-                    name.parse::<ModuleId>()
-                        .is_ok_and(|id| !host.catalog().contains_key(&id))
-                }) {
-                    println!("{pkg} quarantined");
-                }
-            }
-            for id in host.catalog().keys() {
-                println!(
-                    "{id} {:?} {:?} shutdown={:?}",
-                    host.state(id),
-                    host.fault(id),
-                    host.last_shutdown(id)
-                );
-            }
+        ["status", options @ ..] => {
+            diagnostics::online(state, host, diagnostics::verbose(options)?);
             return Ok(false);
         }
         _ => (),
@@ -140,8 +119,23 @@ impl Verification {
                 self.observe(id, now);
             }
         }
-        if now >= self.end || targets.iter().any(|id| host.state(id) == State::Failed) {
-            return Err(invalid("upgrade unverified: repair deployment and recover"));
+        if let Some(id) = targets.iter().find(|id| host.state(id) == State::Failed) {
+            let reason = host.fault(id).unwrap_or("startup failed");
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{id} failed: {reason}"),
+            ));
+        }
+        if now >= self.end {
+            let missing = targets
+                .iter()
+                .filter(|id| host.state(id) != State::Ready)
+                .map(|id| format!("{id} ({:?})", host.state(id)))
+                .collect::<Vec<_>>();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("timed out waiting for {}", missing.join(", ")),
+            ));
         }
         Ok(false)
     }
@@ -200,7 +194,23 @@ async fn verify(
     }
     check_candidate(root, state)?;
     finish_upgrade(root, state)?;
-    storage::collect(root, state)
+    storage::collect(root, state).map_err(cleanup_error)
+}
+
+fn pending_error(id: &str, e: io::Error) -> io::Error {
+    io::Error::new(
+        e.kind(),
+        format!(
+            "Upgrade applied: {id} pending verification: {e}. Check status --verbose, repair the cause and run tenon recover with the host stopped."
+        ),
+    )
+}
+
+fn cleanup_error(e: io::Error) -> io::Error {
+    io::Error::new(
+        e.kind(),
+        format!("Upgrade verified but cleanup failed: {e}. Check status before retrying cleanup."),
+    )
 }
 
 fn check_candidate(root: &Path, state: &StateFile) -> io::Result<()> {
@@ -215,7 +225,12 @@ fn check_candidate(root: &Path, state: &StateFile) -> io::Result<()> {
 fn finish_upgrade(root: &Path, state: &mut StateFile) -> io::Result<()> {
     let up = state.pending.take().unwrap();
     state.garbage.push((up.package, up.previous));
-    storage::save(root, state)
+    storage::save(root, state).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("Could not finalize upgrade: {e}. Check status before recovery."),
+        )
+    })
 }
 
 pub(super) async fn run(
@@ -257,7 +272,10 @@ pub(super) async fn run(
             entry.enabled &= selected.contains(id);
         }
     }
-    let mut host = Host::new(root, catalog, paths)?;
+    let mut host = Host::new(root, catalog, paths).map_err(|e| match &state.pending {
+        Some(up) => pending_error(&up.package, e),
+        None => e,
+    })?;
     host.inherit_proxy = inherit_proxy;
     for pkg in state.active.values() {
         for id in pkg.modules.keys() {
@@ -269,11 +287,15 @@ pub(super) async fn run(
     }
     let result = async {
         if !deferred {
-            tokio::select! {
-                result=verify(&mut host,&dir,&mut state,&targets,&selected)=>result?,
-                _=term.recv()=>return Err(io::ErrorKind::Interrupted.into()),
-                _=interrupt.recv()=>return Err(io::ErrorKind::Interrupted.into()),
-            }
+            let checked = tokio::select! {
+                result=verify(&mut host,&dir,&mut state,&targets,&selected)=>result,
+                _=term.recv()=>Err(io::ErrorKind::Interrupted.into()),
+                _=interrupt.recv()=>Err(io::ErrorKind::Interrupted.into()),
+            };
+            checked.map_err(|e| match &state.pending {
+                Some(up) => pending_error(&up.package, e),
+                None => e,
+            })?;
         }
         if verify_only {
             return Ok(());

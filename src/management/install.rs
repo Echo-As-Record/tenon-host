@@ -8,13 +8,18 @@ struct Options {
     expected: Option<Approval>,
     enable: bool,
     grant_all: bool,
+    grants: BTreeSet<plan::Grant>,
     inherit_proxy: bool,
     cascade: bool,
+    online: bool,
 }
 
 impl Options {
     fn parse(upgrade: bool, online: bool, mut args: &[&str]) -> io::Result<Self> {
-        let mut options = Self::default();
+        let mut options = Self {
+            online,
+            ..Self::default()
+        };
         while let [flag, rest @ ..] = args {
             args = rest;
             match *flag {
@@ -29,7 +34,24 @@ impl Options {
                 }
                 "--yes" if !options.yes => options.yes = true,
                 "--enable" if !upgrade && !options.enable => options.enable = true,
-                "--grant-all" if !upgrade && !options.grant_all => options.grant_all = true,
+                "--grant-all" if !options.grant_all && options.grants.is_empty() => {
+                    options.grant_all = true
+                }
+                "--grant" if upgrade && !options.grant_all => {
+                    let [id, direction, service, tail @ ..] = args else {
+                        return Err(invalid("expected --grant MODULE provide|consume SERVICE"));
+                    };
+                    if !options
+                        .grants
+                        .insert(plan::Grant::parse(id, direction, service)?)
+                    {
+                        return Err(invalid("duplicate --grant"));
+                    }
+                    args = tail;
+                }
+                "--grant" | "--grant-all" if upgrade => {
+                    return Err(invalid("use either --grant or one --grant-all"));
+                }
                 _ => return Err(invalid("unexpected or duplicate delivery option")),
             }
         }
@@ -41,41 +63,37 @@ impl Options {
         }
         Ok(options)
     }
+}
 
-    async fn confirm(&self, upgrade: bool) -> io::Result<()> {
-        if self.inherit_proxy {
-            println!("Proxy variables will be shared with all verification modules.");
-        }
-        if self.yes {
-            return Ok(());
-        }
-        // 提示期间响应 Ctrl+C，正常释放候选快照和根锁。阻塞的终端读不能放进
-        // Tokio 的阻塞池，否则取消后主程序仍要等到下一行输入才退出。
-        let mut interrupt =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-        prompt(upgrade)?;
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            let mut answer = String::new();
-            let _ = tx.send(io::stdin().read_line(&mut answer).map(|_| answer));
-        });
-        let answer = tokio::select! {
-            biased;
-            _ = interrupt.recv() => return Err(io::ErrorKind::Interrupted.into()),
-            result = rx => result.map_err(io::Error::other)??,
-        };
-        approved(&answer)
+async fn ask(text: &str) -> io::Result<String> {
+    // 提示期间响应 Ctrl+C，正常释放候选快照和根锁。阻塞的终端读不能放进
+    // Tokio 的阻塞池，否则取消后主程序仍要等到下一行输入才退出。
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    prompt(text)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut answer = String::new();
+        let _ = tx.send(io::stdin().read_line(&mut answer).map(|_| answer));
+    });
+    tokio::select! {
+        biased;
+        _ = interrupt.recv() => Err(io::ErrorKind::Interrupted.into()),
+        result = rx => result.map_err(io::Error::other)?,
     }
 }
 
-pub(super) fn prompt(upgrade: bool) -> io::Result<()> {
-    if upgrade {
-        print!(
-            "Modules may modify persistent data. Confirm storage compatibility and upgrade? [y/N] "
-        );
+pub(super) fn confirmation(upgrade: bool, interrupts: bool) -> &'static str {
+    if interrupts {
+        "Modules may modify persistent data. Confirm storage compatibility, upgrade and temporary interruptions? [y/N] "
+    } else if upgrade {
+        "Modules may modify persistent data. Confirm storage compatibility and upgrade? [y/N] "
     } else {
-        print!("Approve this package and the changes above? [y/N] ");
+        "Approve this package and the changes above? [y/N] "
     }
+}
+
+pub(super) fn prompt(text: &str) -> io::Result<()> {
+    print!("{text}");
     io::stdout().flush()
 }
 
@@ -88,7 +106,7 @@ pub(super) fn approved(answer: &str) -> io::Result<()> {
     }
 }
 
-/// 新安装显式启用全部新模块；升级只沿用未改变的契约及原启用意图。
+/// 新安装显式启用全部新模块；升级按服务主版本继承已有许可，保留原启用意图。
 fn policies(
     root: &Root,
     pkg: &PackageManifest,
@@ -112,10 +130,9 @@ fn policies(
             };
             policy = previous.clone();
             policy.provide.retain(|s| {
-                original
-                    .provides
-                    .iter()
-                    .any(|(k, v)| k.as_str() == s && m.provides.get(k) == Some(v))
+                original.provides.iter().any(|(k, v)| {
+                    k.as_str() == s && m.provides.get(k).is_some_and(|next| v.same_majors(next))
+                })
             });
             // 补充项若与新版声明冲突或模块取消许可，要求先显式清理，拒绝隐式转成包内授权。
             let effective = policy.effective(m)?;
@@ -134,6 +151,8 @@ pub(super) struct Candidate {
     pub state: StateFile,
     pub deployment: Deployment,
     added: BTreeSet<ModuleId>,
+    scope: plan::Scope,
+    question: Option<plan::Question>,
     guard: storage::Stage,
     options: Options,
 }
@@ -146,7 +165,61 @@ impl Candidate {
         self.options.cascade
     }
 
+    // 每轮只改候选，原包、其他包的授权和线上目录都保持不动。
+    fn review(&mut self, old: &Catalog) -> io::Result<()> {
+        let new = &self.deployment.catalog;
+        plan::show(&self.state, &self.id, old, new, &self.scope);
+        let waiting = blocked(new);
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        if self.state.pending.is_some() {
+            let before = blocked(old);
+            let targets = &self.state.active[&self.id].modules;
+            let conflicts = waiting
+                .keys()
+                .filter(|id| targets.contains_key(id.as_str()) || !before.contains_key(*id))
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            if conflicts.is_empty() {
+                return Ok(());
+            }
+            if self.needs_approval() {
+                self.question = plan::question(new, &waiting, &conflicts, &self.scope);
+                if self.question.is_some() {
+                    return Ok(());
+                }
+            }
+            return Err(diagnostics::upgrade_error(
+                new,
+                &waiting,
+                &conflicts,
+                old,
+                &self.scope,
+            ));
+        }
+        diagnostics::install_waiting(new, &waiting, &self.added, self.options.online);
+        Ok(())
+    }
+
+    pub fn permission_prompt(&self) -> Option<&'static str> {
+        self.question.as_ref().map(plan::Question::prompt)
+    }
+
+    pub fn answer(&mut self, old: &Catalog, line: &str) -> io::Result<()> {
+        let grants = self
+            .question
+            .take()
+            .ok_or(invalid("no pending permission plan"))?
+            .select(line)?;
+        plan::apply(&mut self.state, &mut self.deployment.catalog, &grants)?;
+        self.review(old)
+    }
+
     pub fn preflight(&self, root: &Root) -> io::Result<()> {
+        if self.question.is_some() {
+            return Err(invalid("unconfirmed permission plan"));
+        }
         let installed = &self.state.active[&self.id];
         installed
             .fingerprint
@@ -167,7 +240,10 @@ impl Candidate {
     pub fn publish(self, base: &Path) -> io::Result<(StateFile, Deployment)> {
         // rename 成功而 fsync 失败时不能删除可能已生效的程序。
         self.guard.keep();
-        storage::save(base, &self.state)?;
+        storage::save(base, &self.state).map_err(|e| {
+            let id = &self.id;
+            io::Error::new(e.kind(), format!("Could not confirm publication of {id}: {e}. Check status; the deployment may have changed."))
+        })?;
         Ok((self.state, self.deployment))
     }
 }
@@ -233,9 +309,19 @@ pub(super) async fn prepare(
                 .verify(&storage::location(base, &id, previous)?)?;
         }
         if tracked.is_some() && previous.fingerprint.label() == fp {
+            if !options.grants.is_empty() {
+                return Err(invalid(
+                    "package unchanged; use grant to authorize existing declarations",
+                ));
+            }
             println!("{id} unchanged fingerprint={fp}");
             return Ok(None);
         }
+    } else if prior.is_some() && (options.grant_all || !options.grants.is_empty()) {
+        // 隔离包不能借新增模块的配对给旧身份授权。
+        return Err(invalid(
+            "cannot grant during replacement of a quarantined package; review and grant after replacement",
+        ));
     }
     let approval = Approval::parse(&fp)?;
     let directory = match &snapshot {
@@ -252,12 +338,17 @@ pub(super) async fn prepare(
     let (modules, added) = policies(root, &pkg, prior, old, options.enable)?;
     if let Some(previous) = prior {
         // 同版替换和降版也走同一份兼容确认、审批与恢复日志。
-        if previous
+        if let Some((removed, _)) = previous
             .modules
             .iter()
-            .any(|(m, p)| p.enabled && !modules.contains_key(m))
+            .find(|(m, p)| p.enabled && !modules.contains_key(*m))
         {
-            return Err(invalid("disable removed modules first"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Upgrade blocked: {removed} would be removed while enabled. Review its dependents and disable {removed} first. No changes applied."
+                ),
+            ));
         }
         storage::check_retirement(base, &id, previous)?;
         state.pending = Some(Upgrade {
@@ -282,29 +373,24 @@ pub(super) async fn prepare(
         return Err(invalid("staged package failed integrity check"));
     }
     let new = &mut deployment.catalog;
-    if options.grant_all {
-        plan::grant_all(&mut state, new, &added)?;
-    }
-    plan::show(&state, &id, old, new, options.grant_all);
-    let waiting = blocked(new);
-    if upgrade {
-        protect(old, new)?;
-        if pkg.modules().iter().any(|m| waiting.contains_key(&m.id)) {
-            return Err(invalid("resolve pending dependencies before upgrading"));
-        }
-    } else {
-        for (module, needs) in waiting.iter().filter(|(m, _)| added.contains(*m)) {
-            println!("  {module} waiting {needs:?}");
-        }
-    }
-    Ok(Some(Candidate {
+    let scope = plan::Scope::new(old, new, &state.active[&id], &added);
+    plan::apply(
+        &mut state,
+        new,
+        scope.requested(options.grant_all, &options.grants)?,
+    )?;
+    let mut candidate = Candidate {
         id,
         state,
         deployment,
         added,
+        scope,
+        question: None,
         guard,
         options,
-    }))
+    };
+    candidate.review(old)?;
+    Ok(Some(candidate))
 }
 
 pub(super) async fn apply(
@@ -314,10 +400,18 @@ pub(super) async fn apply(
     upgrade: bool,
     args: &[&str],
 ) -> io::Result<()> {
-    let Some(candidate) = prepare(&root, state, &old, upgrade, false, args).await? else {
+    let Some(mut candidate) = prepare(&root, state, &old, upgrade, false, args).await? else {
         return Ok(());
     };
-    candidate.options.confirm(upgrade).await?;
+    while let Some(text) = candidate.permission_prompt() {
+        candidate.answer(&old, &ask(text).await?)?;
+    }
+    if candidate.options.inherit_proxy {
+        println!("Proxy variables will be shared with all verification modules.");
+    }
+    if candidate.needs_approval() {
+        approved(&ask(confirmation(upgrade, false)).await?)?;
+    }
     candidate.preflight(&root)?;
     let inherit_proxy = candidate.options.inherit_proxy;
     let id = candidate.id.clone();

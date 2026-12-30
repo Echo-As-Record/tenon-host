@@ -105,7 +105,7 @@ impl Console<'_> {
 
     // 等待交付、人工确认、排空和验证期间继续调度。只有这里消费确认行，
     // 不另开 stdin 读者，也不把提示前排队的 y 当成本次批准。
-    async fn step(&mut self, prompt: Option<Instant>) -> Result<bool> {
+    async fn step(&mut self, prompt: Option<Instant>) -> Result<Option<String>> {
         self.host.tick().await;
         tokio::select! {
             _ = sleep(Duration::from_millis(5)) => {},
@@ -121,8 +121,7 @@ impl Console<'_> {
                             eprintln!("tenon: deployment in progress; use help, status or stop");
                         }
                         _ if prompt.is_some_and(|start| received >= start) => {
-                            install::approved(&line)?;
-                            return Ok(true);
+                            return Ok(Some(line));
                         }
                         _ => eprintln!("tenon: deployment in progress; use help, status or stop"),
                     }
@@ -132,7 +131,18 @@ impl Console<'_> {
         if prompt.is_some() && self.input.is_closed() && self.input.is_empty() {
             return Err(invalid("cancelled; deployment unchanged").into());
         }
-        Ok(false)
+        Ok(None)
+    }
+
+    async fn ask(&mut self, text: &str) -> Result<String> {
+        // 先划定本轮输入边界再发布提示。flush 返回前，终端就可能读到提示并回送答案。
+        let start = Instant::now();
+        install::prompt(text)?;
+        loop {
+            if let Some(line) = self.step(Some(start)).await? {
+                return Ok(line);
+            }
+        }
     }
 
     // 当前运行时是单线程的；连 Git 快照导出也包含同步文件 IO。工作线程
@@ -168,7 +178,7 @@ impl Console<'_> {
         for id in affected.difference(preview) {
             println!("  affected consumer: {id}");
         }
-        if !cascade && !affected.is_empty() {
+        if !cascade && !affected.is_subset(preview) {
             return Err(invalid("would interrupt required services; use --cascade"));
         }
         Ok(affected)
@@ -211,7 +221,7 @@ impl Console<'_> {
         let line = line.to_owned();
         let state = self.state.clone();
         let old = self.host.catalog().clone();
-        let Some(candidate) = self
+        let Some(mut candidate) = self
             .work(async move |root| {
                 let args: Vec<_> = line.split_whitespace().skip(1).collect();
                 install::prepare(&root, state, &old, upgrade, true, &args).await
@@ -228,18 +238,26 @@ impl Console<'_> {
             .map(modules)
             .transpose()?
             .unwrap_or_default();
-        let installed = &candidate.state.active[&id];
-        let new = modules(installed)?;
+        let new = modules(&candidate.state.active[&id])?;
         self.check_scope(&ids, &new, &candidate.deployment.catalog)?;
+        while let Some(text) = candidate.permission_prompt() {
+            let answer = self.ask(text).await?;
+            candidate.answer(self.host.catalog(), &answer)?;
+        }
+        let installed = &candidate.state.active[&id];
         let approvals = new
             .into_iter()
             .map(|m| (m, installed.fingerprint.clone()))
             .collect();
-        let affected = self.impact(&ids, candidate.cascade(), &Ids::new())?;
+        // 非交互仍需显式 --cascade。交互确认只覆盖已展示的消费者，排空前再查一次。
+        let affected = self.impact(
+            &ids,
+            candidate.cascade() || candidate.needs_approval(),
+            &Ids::new(),
+        )?;
         if candidate.needs_approval() {
-            install::prompt(upgrade)?;
-            let start = Instant::now();
-            while !self.step(Some(start)).await? {}
+            let prompt = install::confirmation(upgrade, !affected.is_empty());
+            install::approved(&self.ask(prompt).await?)?;
         }
         let candidate = self
             .work(async move |root| {
@@ -251,7 +269,7 @@ impl Console<'_> {
         let (state, deployment) = candidate.publish(self.dir).map_err(Failure::Fatal)?;
         self.host
             .publish(&ids, deployment.catalog, deployment.paths, approvals)
-            .map_err(Failure::Fatal)?;
+            .map_err(|e| Failure::Fatal(if upgrade { pending_error(&id, e) } else { e }))?;
         *self.state = state;
         if upgrade {
             println!("Verifying {id}...");
@@ -282,10 +300,22 @@ impl Console<'_> {
         if let Err(e) = result {
             // 防止超时或失败的新版被调度器自动重试；保留 pending 和两份程序。
             self.host.pause(&targets);
-            return Err(e);
+            return Err(match e {
+                Failure::Rejected(err) => Failure::Rejected(pending_error(id, err)),
+                Failure::Stop => {
+                    eprintln!(
+                        "tenon: Upgrade applied: {id} pending verification; check status before recovery."
+                    );
+                    Failure::Stop
+                }
+                fatal => fatal,
+            });
         }
         finish_upgrade(self.dir, self.state).map_err(Failure::Fatal)?;
-        self.collect().await
+        self.collect().await.map_err(|failure| match failure {
+            Failure::Fatal(e) => Failure::Fatal(cleanup_error(e)),
+            other => other,
+        })
     }
 
     async fn uninstall(&mut self, id: &str, cascade: bool) -> Result<()> {

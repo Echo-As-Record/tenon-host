@@ -71,16 +71,20 @@ impl Policy {
     }
 
     pub(super) fn retain_consume(&mut self, old: &ModuleManifest, new: &ModuleManifest) {
-        // 两边都必须是有效视图。用完整需求比较，不把版本或 optional 的变化当成续期。
-        let by_service: BTreeMap<_, _> = old.requires.iter().map(|r| (&r.service, r)).collect();
-        let unchanged: BTreeSet<_> = new
+        // 只继承旧许可。次版本和可选性改变可行性，不改变许可所属的契约主版本。
+        let majors: BTreeMap<_, _> = old
             .requires
             .iter()
-            .filter(|r| by_service.get(&r.service).copied() == Some(*r))
+            .map(|r| (&r.service, r.version.major))
+            .collect();
+        let compatible: BTreeSet<_> = new
+            .requires
+            .iter()
+            .filter(|r| majors.get(&r.service) == Some(&r.version.major))
             .map(|r| r.service.as_str())
             .collect();
         self.consume
-            .retain(|name| unchanged.contains(name.as_str()));
+            .retain(|name| compatible.contains(name.as_str()));
     }
 
     fn replace_additional(&mut self, items: Vec<Additional>) {

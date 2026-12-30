@@ -53,7 +53,7 @@ mkdir -m 700 "$HOME/tenon-data" &&
   tenon run
 ```
 
-在同一终端输入 `help` 查看可用命令，输入 `status` 查看模块状态（空宿主只输出 `ok`），输入 `stop` 退出。下次在该目录执行 `tenon run` 即可。
+在同一终端输入 `help` 查看可用命令，输入 `status` 查看模块状态和等待原因（空宿主只输出 `ok`），用 `status --verbose` 核对服务声明和许可。输入 `stop` 退出，下次在该目录执行 `tenon run` 即可。
 
 ## 了解更多
 
