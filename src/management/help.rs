@@ -44,8 +44,15 @@ const TOPICS: &[Topic] = &[
         name: "status",
         scope: Both,
         summary: "Show deployment or running module status",
-        usage: &["status"],
-        detail: "Shell: installed versions, sources, integrity, permissions and pending upgrades.\nConsole: live readiness, faults and shutdown results. Enabled does not mean Ready.",
+        usage: &["status [--verbose]"],
+        detail: concat!(
+            "Shell: installed versions, sources, integrity, permissions and pending upgrades.\n",
+            "Console: live versions, readiness and faults. Enabled does not mean Ready.\n",
+            "Check waiting modules for missing providers, version mismatches, missing grants\n",
+            "on either side or dependency cycles.\n",
+            "  --verbose      Show service declarations and grants. In the console, include\n",
+            "                 fault details and the last shutdown result, even if Graceful."
+        ),
     },
     Topic {
         name: "inspect",
@@ -80,7 +87,31 @@ const TOPICS: &[Topic] = &[
             "upgrade DIR [OPTIONS]",
             "upgrade --git URL [--ref REF] [OPTIONS]",
         ],
-        detail: "PACKAGE uses the recorded source. DIR or --git replaces the source; use ./demo.calc\nfor a directory named demo.calc. Same-version and downgrade allowed.\nApproval also confirms storage compatibility. Back up first. Verification may\nrun modules and change data. On failure check status; rollback is not automatic.\nConsole: only the package is replaced; the host keeps running.",
+        detail: concat!(
+            "PACKAGE uses the recorded source. DIR or --git replaces the source; use ./demo.calc\n",
+            "for a directory named demo.calc. Same-version and downgrade allowed.\n",
+            "Console: only the package is replaced; the host keeps running.\n\n",
+            "For the same module and service, a provide grant carries over if the set of\n",
+            "major versions is unchanged. A consume grant carries over if the required major\n",
+            "version is unchanged. Minor versions can rise or fall; optional and required\n",
+            "can switch. Missing grants are not restored automatically.\n\n",
+            "  --grant MODULE provide|consume SERVICE\n",
+            "                 Target a new or changed declaration or its compatible peer.\n",
+            "                 Repeat for distinct module/direction/service triples only.\n",
+            "                 For unrelated grants or unchanged packages, use grant instead.\n",
+            "  --grant-all    Grant both ends of all compatible matches involving such\n",
+            "                 changes, including optional services and disabled modules.\n",
+            "                 Not a blanket regrant. Cannot be combined with --grant.\n\n",
+            "Review new connections, including those enabled by existing grants. For missing\n",
+            "required grants, approve a single proposal or choose one by number. A grant can\n",
+            "connect multiple peers. Tenon rechecks dependencies before final approval of\n",
+            "the same snapshot. No option allows new permanent dependency failures.\n",
+            "--yes approves the plan only. It does not grant permissions.\n",
+            "Approval also confirms storage compatibility. Back up first. Verification may\n",
+            "run modules and change data. On failure check status. Before the switch, the old\n",
+            "deployment remains active. After it, verification may be pending or cleanup may\n",
+            "have failed. Rollback is not automatic."
+        ),
     },
     Topic {
         name: "recover",
@@ -199,7 +230,7 @@ fn show(command: Option<&str>, view: View) -> io::Result<()> {
         }
         if name == "upgrade" && view == View::Online {
             println!(
-                "  --cascade      Allow temporary loss of required services during replacement.\n                 The host keeps the proxy policy of the current run."
+                "  --cascade      Accept temporary interruption of required dependents. With\n                 --yes, this flag is required if they would be interrupted.\n                 Otherwise you can confirm the interruption without fetching\n                 again. The host keeps the proxy policy of the current run."
             );
         } else if matches!(name, "run" | "upgrade" | "recover") {
             println!(
@@ -210,7 +241,7 @@ fn show(command: Option<&str>, view: View) -> io::Result<()> {
             "init" => Some("init"),
             "inspect" => Some("inspect ./calc"),
             "install" => Some("install ./calc --grant-all --enable"),
-            "upgrade" => Some("upgrade demo.calc"),
+            "upgrade" => Some("upgrade demo.calc --grant demo.calc.client consume demo.arithmetic"),
             "grant" => Some("grant demo.calc.engine provide demo.arithmetic"),
             "revoke" => Some("revoke demo.calc.engine provide demo.arithmetic"),
             "enable" => Some("enable demo.calc.engine"),

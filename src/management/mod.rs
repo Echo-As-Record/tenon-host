@@ -1,5 +1,6 @@
 //! 仅供系统 CLI 使用。管理记录不进入模块协议。
 mod console;
+mod diagnostics;
 mod git;
 mod help;
 mod install;
@@ -410,7 +411,7 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
             return Err(invalid("invalid upgrade journal"));
         }
         storage::location(base, &up.package, &up.previous)?;
-        if !launch && args != ["status"] {
+        if !launch && !matches!(args, ["status", ..]) {
             return Err(invalid("pending verification: recover first"));
         }
     }
@@ -440,37 +441,8 @@ pub async fn execute(root: Root, args: &[&str]) -> io::Result<()> {
             )
             .await;
         }
-        ["status"] => {
-            for (id, p) in &state.active {
-                let status = if isolated.contains(id) {
-                    "quarantined"
-                } else {
-                    "verified"
-                };
-                println!(
-                    "{id} {} integrity={status} fingerprint={}",
-                    p.version,
-                    p.fingerprint.label()
-                );
-                if let Some(source) = &p.git {
-                    source.describe();
-                } else if let Some(path) = &p.directory {
-                    println!("directory={path:?}");
-                }
-            }
-            if let Some(u) = &state.pending {
-                println!("verifying {} from {}", u.package, u.previous.version);
-            }
-            for (id, e) in &old {
-                println!(
-                    "{id} enabled={} {:?} allow_additional_requires={}",
-                    e.enabled, e.grants, e.module.allow_additional_requires
-                );
-                state.show_requirements(id, &e.module);
-            }
-            for (id, needs) in blocked(&old) {
-                println!("{id} waiting {needs:?}");
-            }
+        ["status", options @ ..] => {
+            diagnostics::offline(&state, &old, &isolated, diagnostics::verbose(options)?);
         }
         _ => {
             let id = state.change(args)?;

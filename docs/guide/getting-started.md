@@ -105,11 +105,11 @@ hello_host run
 
 ```text
 disable demo.hello.worker
-status
+status --verbose
 stop
 ```
 
-待停用完成，`status` 中应出现 `Stopped` 和 `shutdown=Some(Graceful)`。若显示 `Stopping`，等进程退出后再查。`stop` 才会结束宿主，回到 Bash。`disable` 还会保存停用意图，下次运行前要再次启用模块。
+待停用完成，`status --verbose` 中应出现 `Stopped` 和 `Graceful`。若显示 `Stopping`，等进程退出后再查。普通 `status` 省略正常关机结果。`stop` 才会结束宿主，回到 Bash。`disable` 还会保存停用意图，下次运行前要再次启用模块。
 
 | 现象 | 检查什么 |
 | --- | --- |

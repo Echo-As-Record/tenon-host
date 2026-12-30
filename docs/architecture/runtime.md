@@ -43,6 +43,6 @@
 
 `Instance::shutdown` 在同一宽限期内等待请求编号匹配的成功对象应答和主进程退出。超时时尝试终止进程组，最后强制清理残余成员并等待已接管的后代。正常路径必须等待 `shutdown` 完成，`Drop` 只能兜底发送信号。
 
-- `Ok(Graceful)`：收到有效应答，主进程在期限内正常退出，回收已完成。
-- `SendFailed`、`Unacknowledged`、`AbnormalExit`、`Forced`：回收完成，但不符合正常退出条件。`Host::last_shutdown` 和在线 `status` 可查最近结果。
+- `Ok(Graceful)`：收到有效应答，主进程在期限内正常退出，回收已完成。在线 `status` 默认省略此结果，可用 `status --verbose` 或 `Host::last_shutdown` 核对。
+- `SendFailed`、`Unacknowledged`、`AbnormalExit`、`Forced`：回收完成，但不符合正常退出条件。在线 `status` 仍显示最近的异常关机结果。
 - `Err`：无法确认回收完成。不能仅凭发送成功、锁释放或进程号消失就判断可以安全切换部署。

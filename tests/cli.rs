@@ -72,7 +72,15 @@ fn help_does_not_need_or_lock_a_deployment() {
     let lock = fs::File::open(root).unwrap();
     lock.try_lock().unwrap();
     assert!(ask(&["install", "--help"]).contains("--grant-all"));
-    assert!(ask(&["help", "upgrade"]).contains("--expected-fingerprint"));
+    let upgrade = ask(&["help", "upgrade"]);
+    for option in [
+        "--expected-fingerprint",
+        "--grant MODULE provide|consume SERVICE",
+        "--grant-all",
+    ] {
+        assert!(upgrade.contains(option), "{upgrade}");
+    }
+    assert!(ask(&["help", "status"]).contains("status [--verbose]"));
     assert!(ask(&["help", "recover"]).contains("--inherit-proxy"));
 }
 

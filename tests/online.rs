@@ -363,7 +363,10 @@ fn failed_upgrade_preserves_pending_verification_and_unrelated_rpc() {
     c.install("app", "");
     c.source("app", "2.0.0", "");
     fs::write(c.data("app").join("fail"), "").unwrap();
-    c.reject("upgrade demo.app --yes", "upgrade unverified");
+    c.reject(
+        "upgrade demo.app --yes",
+        "Upgrade applied: demo.app pending verification",
+    );
     c.progress(&pair);
     let state = c.state();
     assert_eq!(state["active"]["demo.app"]["version"], "2.0.0");
@@ -435,10 +438,7 @@ fn online_preflight_rejections_do_not_interrupt_the_running_package() {
     let pair = c.start_pair();
     let before = c.state();
     c.source("echo", "2.0.0", "");
-    c.reject(
-        "upgrade demo.echo --yes --cascade",
-        "would break required service",
-    );
+    c.reject("upgrade demo.echo --yes --cascade", "Upgrade blocked:");
     c.source("echo", "2.0.0", PROVIDES);
     c.reject("upgrade demo.echo --cascade", "--yes");
     c.reject(

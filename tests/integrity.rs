@@ -388,6 +388,13 @@ fn bad_package_never_supplies_a_manifest_and_healthy_peers_keep_running() {
         "[modules.provides]\n'demo.x'=['1.0']",
     );
     let path = src.path().to_str().unwrap();
+    for flags in [
+        &["--grant-all"][..],
+        &["--grant", "demo.a.worker", "provide", "demo.x"],
+    ] {
+        let args = [&["upgrade", path, "--yes"][..], flags].concat();
+        assert!(call(root, &args, false).contains("quarantined package"));
+    }
     let fp = inspect(root, path);
     ok(
         root,
